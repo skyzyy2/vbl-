@@ -1,5 +1,6 @@
--- VBL Visual Catalog, Enemy Auto Corner, Goal FX Scanner & Low-Lag Hitbox (Luau) - v3
--- Optimized for Mobile + PC (zero GetDescendants loops, UIScale for small screens, floating VBL button)
+-- VBL HUB v4 (Luau) - Obsidian Emerald Theme
+-- Intro + Open/Close Tween animations, Smart Enemy Auto-Corner (Free Camera / Jump-or-Ball Face),
+-- Deep ReplicatedStorage Asset/Skin/GoalFX Scanner, Low-Lag CLIENT_BALL Hitbox
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -27,10 +28,12 @@ local function getGuiParent()
     return PlayerGui
 end
 
-local UI_NAME = "VBLVisualCatalogUI"
+local UI_NAME = "VBLHubV4"
 local guiParent = getGuiParent()
-if guiParent:FindFirstChild(UI_NAME) then
-    guiParent[UI_NAME]:Destroy()
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", UI_NAME }) do
+    if guiParent:FindFirstChild(oldName) then
+        guiParent[oldName]:Destroy()
+    end
 end
 
 ---------------------------------------------------------------------
@@ -51,28 +54,27 @@ local State = {
     HaloEnabled = false,
     JumpBurstEnabled = false,
 
+    -- Smart Auto Corner & Set (Free Movement - No Forced ShiftLock)
     AutoCornerEnabled = false,
     AutoSetEnabled = false,
-    AutoFaceEnabled = true,
-    CameraFaceEnabled = false,
+    AutoFaceOnHitOnly = true,  -- Only aligns when jumping or ball is within HitRange (free movement otherwise!)
+    HitRange = 18,
     ShowCourtBounds = true,
-    CornerMode = "Enemy Far", -- "Enemy Far" | "Enemy Left" | "Enemy Right" | "Enemy Field"
-    SplitAxis = "Z",          -- "Z" or "X" (axis perpendicular to the net)
-    SpreadAngle = 30,
+    CornerMode = "Auto Smart", -- "Auto Smart" | "Enemy Far" | "Enemy Left" | "Enemy Right" | "Enemy Field"
+    SplitAxis = "Z",
+    SpreadAngle = 32,
     FieldWidth = 56,
     FieldLength = 104,
     FieldCenter = Vector3.new(0, 0, 0),
 
+    -- Low-Lag Hitbox & Safe Guard
     HitboxEnabled = false,
     HitboxSize = 10,
-    HitboxTransparency = 0.7,
+    HitboxTransparency = 0.72,
     ReachSphereEnabled = false,
     ReachRadius = 12,
-
-    -- Safe Guard / Low-Lag
     SmoothAimGuard = true,
     SafeHitboxCap = true,
-    LowLagMode = false,
 
     ToggleKey = Enum.KeyCode.RightShift,
     CornerKey = Enum.KeyCode.G,
@@ -85,6 +87,7 @@ local ActiveVisuals = {
     Trail = {},
     BallFX = {},
     Avatar = {},
+    GameItem = {},
 }
 
 local OriginalColors = {}
@@ -93,44 +96,34 @@ local TrackedBallBoxes = {}
 local MarkersDirty = true
 
 ---------------------------------------------------------------------
--- Built-in Catalog Library
+-- Built-in Visual Presets
 ---------------------------------------------------------------------
 local CatalogItems = {
-    -- Avatar Cosmetics
-    { Id = "avatar_headless", Name = "Headless", Category = "Avatar", Rarity = "Mythic", Primary = Color3.fromRGB(210, 220, 255), Action = "Headless" },
-    { Id = "avatar_korblox_r", Name = "Korblox (Right)", Category = "Avatar", Rarity = "Mythic", Primary = Color3.fromRGB(70, 95, 215), Action = "KorbloxRight" },
-    { Id = "avatar_korblox_l", Name = "Korblox (Left)", Category = "Avatar", Rarity = "Mythic", Primary = Color3.fromRGB(95, 75, 225), Action = "KorbloxLeft" },
-    { Id = "avatar_halo", Name = "Neon Halo", Category = "Avatar", Rarity = "Mythic", Primary = Color3.fromRGB(255, 220, 80), Action = "Halo" },
-    { Id = "avatar_ghost", Name = "Ghost ForceField", Category = "Avatar", Rarity = "Legendary", Primary = Color3.fromRGB(120, 240, 255), Action = "GhostBody" },
-    { Id = "avatar_jumpburst", Name = "Jump Spike Burst", Category = "Avatar", Rarity = "Secret", Primary = Color3.fromRGB(0, 245, 200), Action = "JumpBurst" },
+    { Id = "avatar_headless", Name = "Headless", Category = "Avatar", Rarity = "Mythic", Primary = Color3.fromRGB(210, 225, 255), Action = "Headless" },
+    { Id = "avatar_korblox_r", Name = "Korblox (Right)", Category = "Avatar", Rarity = "Mythic", Primary = Color3.fromRGB(75, 110, 240), Action = "KorbloxRight" },
+    { Id = "avatar_korblox_l", Name = "Korblox (Left)", Category = "Avatar", Rarity = "Mythic", Primary = Color3.fromRGB(115, 85, 245), Action = "KorbloxLeft" },
+    { Id = "avatar_halo", Name = "Emerald Halo", Category = "Avatar", Rarity = "Mythic", Primary = Color3.fromRGB(0, 235, 165), Action = "Halo" },
+    { Id = "avatar_ghost", Name = "Ghost ForceField", Category = "Avatar", Rarity = "Legendary", Primary = Color3.fromRGB(95, 235, 255), Action = "GhostBody" },
+    { Id = "avatar_jumpburst", Name = "Jump Spike Burst", Category = "Avatar", Rarity = "Secret", Primary = Color3.fromRGB(0, 255, 185), Action = "JumpBurst" },
 
-    -- Skins
-    { Id = "skin_cyber", Name = "Cyber Cyan", Category = "Skin", Rarity = "Mythic", Primary = Color3.fromRGB(0, 230, 255), Secondary = Color3.fromRGB(160, 250, 255) },
-    { Id = "skin_crimson", Name = "Crimson Flame", Category = "Skin", Rarity = "Legendary", Primary = Color3.fromRGB(255, 65, 65), Secondary = Color3.fromRGB(255, 175, 80) },
-    { Id = "skin_void", Name = "Void Violet", Category = "Skin", Rarity = "Epic", Primary = Color3.fromRGB(165, 85, 255), Secondary = Color3.fromRGB(225, 180, 255) },
-    { Id = "skin_emerald", Name = "Emerald Pulse", Category = "Skin", Rarity = "Rare", Primary = Color3.fromRGB(45, 235, 145), Secondary = Color3.fromRGB(175, 255, 215) },
-    { Id = "skin_solar", Name = "Solar Gold", Category = "Skin", Rarity = "Mythic", Primary = Color3.fromRGB(255, 205, 55), Secondary = Color3.fromRGB(255, 242, 165) },
-    { Id = "skin_obsidian", Name = "Obsidian Neon", Category = "Skin", Rarity = "Secret", Primary = Color3.fromRGB(25, 25, 35), Secondary = Color3.fromRGB(0, 255, 180) },
+    { Id = "skin_emerald", Name = "Emerald Matrix", Category = "Skin", Rarity = "Mythic", Primary = Color3.fromRGB(0, 230, 165), Secondary = Color3.fromRGB(160, 255, 225) },
+    { Id = "skin_cyber", Name = "Cyber Cyan", Category = "Skin", Rarity = "Mythic", Primary = Color3.fromRGB(0, 200, 255), Secondary = Color3.fromRGB(170, 245, 255) },
+    { Id = "skin_crimson", Name = "Crimson Flame", Category = "Skin", Rarity = "Legendary", Primary = Color3.fromRGB(255, 65, 80), Secondary = Color3.fromRGB(255, 180, 90) },
+    { Id = "skin_solar", Name = "Solar Gold", Category = "Skin", Rarity = "Mythic", Primary = Color3.fromRGB(255, 205, 55), Secondary = Color3.fromRGB(255, 245, 175) },
 
-    -- Auras
-    { Id = "aura_spark", Name = "Spark Aura", Category = "Aura", Rarity = "Legendary", Primary = Color3.fromRGB(255, 185, 55), Rate = 26, Speed = NumberRange.new(3, 6), Size = 0.55 },
-    { Id = "aura_shadow", Name = "Shadow Mist", Category = "Aura", Rarity = "Epic", Primary = Color3.fromRGB(145, 70, 255), Rate = 22, Speed = NumberRange.new(1, 3), Size = 0.8 },
-    { Id = "aura_inferno", Name = "Inferno Ring", Category = "Aura", Rarity = "Mythic", Primary = Color3.fromRGB(255, 80, 40), Rate = 32, Speed = NumberRange.new(4, 8), Size = 0.6 },
-    { Id = "aura_godspeed", Name = "Godspeed Bolt", Category = "Aura", Rarity = "Secret", Primary = Color3.fromRGB(255, 240, 95), Rate = 36, Speed = NumberRange.new(6, 10), Size = 0.45 },
+    { Id = "aura_emerald", Name = "Emerald Surge", Category = "Aura", Rarity = "Mythic", Primary = Color3.fromRGB(0, 235, 165), Rate = 28, Speed = NumberRange.new(3, 7), Size = 0.55 },
+    { Id = "aura_inferno", Name = "Inferno Ring", Category = "Aura", Rarity = "Mythic", Primary = Color3.fromRGB(255, 85, 45), Rate = 30, Speed = NumberRange.new(4, 8), Size = 0.6 },
+    { Id = "aura_godspeed", Name = "Godspeed Bolt", Category = "Aura", Rarity = "Secret", Primary = Color3.fromRGB(255, 240, 95), Rate = 34, Speed = NumberRange.new(6, 10), Size = 0.45 },
 
-    -- Trails
-    { Id = "trail_neon", Name = "Neon Streak", Category = "Trail", Rarity = "Rare", Primary = Color3.fromRGB(0, 225, 255), Secondary = Color3.fromRGB(255, 255, 255), Lifetime = 0.45 },
-    { Id = "trail_plasma", Name = "Plasma Ribbon", Category = "Trail", Rarity = "Epic", Primary = Color3.fromRGB(210, 75, 255), Secondary = Color3.fromRGB(80, 220, 255), Lifetime = 0.5 },
+    { Id = "trail_emerald", Name = "Neon Mint", Category = "Trail", Rarity = "Mythic", Primary = Color3.fromRGB(0, 235, 165), Secondary = Color3.fromRGB(0, 185, 255), Lifetime = 0.5 },
     { Id = "trail_ace", Name = "Ace Gold", Category = "Trail", Rarity = "Mythic", Primary = Color3.fromRGB(255, 210, 55), Secondary = Color3.fromRGB(255, 110, 40), Lifetime = 0.55 },
 
-    -- Ball FX
+    { Id = "ball_emerald", Name = "Emerald Ball", Category = "BallFX", Rarity = "Mythic", Primary = Color3.fromRGB(0, 235, 165), Secondary = Color3.fromRGB(185, 255, 235) },
     { Id = "ball_meteor", Name = "Meteor Ball", Category = "BallFX", Rarity = "Mythic", Primary = Color3.fromRGB(255, 105, 45), Secondary = Color3.fromRGB(255, 220, 90) },
-    { Id = "ball_cyber", Name = "Cyber Ball", Category = "BallFX", Rarity = "Legendary", Primary = Color3.fromRGB(0, 235, 255), Secondary = Color3.fromRGB(190, 255, 255) },
-    { Id = "ball_phantom", Name = "Phantom Ball", Category = "BallFX", Rarity = "Epic", Primary = Color3.fromRGB(165, 75, 255), Secondary = Color3.fromRGB(235, 190, 255) },
 }
 
 ---------------------------------------------------------------------
--- Fast, Zero-Lag Ball Detection (Only checks workspace:GetChildren())
+-- Zero-Lag Ball Detection (CLIENT_BALL + Top-Level Workspace)
 ---------------------------------------------------------------------
 local function isBallModel(obj)
     if not obj or not obj:IsA("Model") then return false end
@@ -149,9 +142,7 @@ local function getTopLevelBalls()
     for _, child in ipairs(workspace:GetChildren()) do
         if isBallModel(child) then
             local root = getBallRootFromModel(child)
-            if root then
-                table.insert(list, root)
-            end
+            if root then table.insert(list, root) end
         elseif child:IsA("BasePart") and string.sub(child.Name, 1, 3) ~= "VBL" then
             local lower = string.lower(child.Name)
             if string.find(lower, "client_ball", 1, true) or string.find(lower, "ball", 1, true) then
@@ -162,8 +153,19 @@ local function getTopLevelBalls()
     return list
 end
 
+local function getClosestBallDist(originPos)
+    local best = math.huge
+    for _, ball in ipairs(getTopLevelBalls()) do
+        if ball and ball.Parent then
+            local d = (ball.Position - originPos).Magnitude
+            if d < best then best = d end
+        end
+    end
+    return best
+end
+
 ---------------------------------------------------------------------
--- Visuals Engine (Client-side + Game Goal FX & Ball Skins)
+-- Visuals & Game Asset Engine (Client-side)
 ---------------------------------------------------------------------
 local function clearCategory(category)
     local list = ActiveVisuals[category]
@@ -249,6 +251,61 @@ local function playGoalFXAt(position)
     end)
 end
 
+local function equipGameItemToCharacter(template)
+    if not template then return end
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not char or not root then return end
+
+    pcall(function()
+        local clone = template:Clone()
+        if clone:IsA("Accessory") then
+            clone.Parent = char
+        elseif clone:IsA("Shirt") or clone:IsA("Pants") then
+            for _, old in ipairs(char:GetChildren()) do
+                if old.ClassName == clone.ClassName then old:Destroy() end
+            end
+            clone.Parent = char
+        elseif clone:IsA("ParticleEmitter") or clone:IsA("Trail") or clone:IsA("Beam") or clone:IsA("Highlight") then
+            clone.Parent = root
+            if clone:IsA("Highlight") then clone.Adornee = char end
+        elseif clone:IsA("BasePart") then
+            clone.CanCollide = false
+            clone.Massless = true
+            clone.Anchored = false
+            clone.CFrame = root.CFrame
+            local w = Instance.new("WeldConstraint")
+            w.Part0 = root
+            w.Part1 = clone
+            w.Parent = clone
+            clone.Parent = char
+        elseif clone:IsA("Model") then
+            local primary = clone.PrimaryPart or clone:FindFirstChildWhichIsA("BasePart", true)
+            if primary then
+                for _, p in ipairs(clone:GetDescendants()) do
+                    if p:IsA("BasePart") then
+                        p.CanCollide = false
+                        p.Massless = true
+                        p.Anchored = false
+                    end
+                end
+                clone:PivotTo(root.CFrame)
+                local w = Instance.new("WeldConstraint")
+                w.Part0 = root
+                w.Part1 = primary
+                w.Parent = primary
+                clone.Parent = char
+            else
+                clone:Destroy()
+                return
+            end
+        else
+            clone.Parent = root
+        end
+        table.insert(ActiveVisuals.GameItem, clone)
+    end)
+end
+
 local function applyGameBallSkinToPart(ballPart, template)
     if not ballPart or not template then return end
     pcall(function()
@@ -310,10 +367,7 @@ local function applyAura(item)
     emitter.Rate = item.Rate or 26
     emitter.Lifetime = NumberRange.new(0.45, 0.9)
     emitter.Speed = item.Speed or NumberRange.new(2, 5)
-    emitter.Size = NumberSequence.new({
-        NumberSequenceKeypoint.new(0, item.Size or 0.55),
-        NumberSequenceKeypoint.new(1, 0),
-    })
+    emitter.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, item.Size or 0.55), NumberSequenceKeypoint.new(1, 0) })
     emitter.LightEmission = 0.65
     emitter.SpreadAngle = Vector2.new(180, 180)
     emitter.Parent = root
@@ -427,7 +481,7 @@ local function attachHalo(head)
     local halo = Instance.new("Part")
     halo.Name = "VBLNeonHalo"
     halo.Size = Vector3.new(1.7, 0.14, 1.7)
-    halo.Color = Color3.fromRGB(255, 225, 90)
+    halo.Color = Color3.fromRGB(0, 235, 165)
     halo.Material = Enum.Material.Neon
     halo.CanCollide = false
     halo.Massless = true
@@ -510,7 +564,7 @@ local function bindJumpBurst(character)
     hum.Jumping:Connect(function(isJumping)
         if isJumping and State.JumpBurstEnabled and root and root.Parent then
             local burst = Instance.new("ParticleEmitter")
-            burst.Color = ColorSequence.new(Color3.fromRGB(0, 245, 200), Color3.fromRGB(255, 255, 255))
+            burst.Color = ColorSequence.new(Color3.fromRGB(0, 245, 185), Color3.fromRGB(255, 255, 255))
             burst.Lifetime = NumberRange.new(0.25, 0.45)
             burst.Speed = NumberRange.new(10, 18)
             burst.SpreadAngle = Vector2.new(180, 180)
@@ -540,14 +594,10 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 end)
 
 local function applyCatalogItem(item)
-    if item.Category == "Skin" then
-        applySkin(item)
-    elseif item.Category == "Aura" then
-        applyAura(item)
-    elseif item.Category == "Trail" then
-        applyTrail(item)
-    elseif item.Category == "BallFX" then
-        applyBallFX(item)
+    if item.Category == "Skin" then applySkin(item)
+    elseif item.Category == "Aura" then applyAura(item)
+    elseif item.Category == "Trail" then applyTrail(item)
+    elseif item.Category == "BallFX" then applyBallFX(item)
     elseif item.Category == "Avatar" then
         if item.Action == "Headless" then State.HeadlessEnabled = not State.HeadlessEnabled
         elseif item.Action == "KorbloxRight" then State.KorbloxRightEnabled = not State.KorbloxRightEnabled
@@ -561,29 +611,29 @@ local function applyCatalogItem(item)
         State.SelectedGameGoalFX = item.Template
         local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
         if root then playGoalFXAt(root.Position + Vector3.new(0, 2, 0)) end
-    elseif item.Category == "GameSkin" and item.Template then
-        State.SelectedGameBallSkin = item.Template
-        for _, ball in ipairs(getTopLevelBalls()) do
-            applyGameBallSkinToPart(ball, item.Template)
+    elseif item.Category == "GameItem" and item.Template then
+        local lname = string.lower(item.Name)
+        if string.find(lname, "ball", 1, true) then
+            State.SelectedGameBallSkin = item.Template
+            for _, ball in ipairs(getTopLevelBalls()) do
+                applyGameBallSkinToPart(ball, item.Template)
+            end
+        else
+            equipGameItemToCharacter(item.Template)
         end
     end
 end
 
 ---------------------------------------------------------------------
--- Zero-Lag Ball Hitbox Expander (Single Shared Loop, No GetDescendants)
+-- Zero-Lag Ball Hitbox Expander
 ---------------------------------------------------------------------
 local function getEffectiveHitboxSize()
-    if State.SafeHitboxCap then
-        return math.min(State.HitboxSize, 16)
-    end
-    return State.HitboxSize
+    return State.SafeHitboxCap and math.min(State.HitboxSize, 16) or State.HitboxSize
 end
 
 local function clearBallBoxes()
     for ball, box in pairs(TrackedBallBoxes) do
-        pcall(function()
-            if box and box.Parent then box:Destroy() end
-        end)
+        pcall(function() if box and box.Parent then box:Destroy() end end)
         TrackedBallBoxes[ball] = nil
     end
 end
@@ -609,7 +659,7 @@ local function attachHitboxToBall(ballPart)
     box.Shape = Enum.PartType.Ball
     box.Size = Vector3.new(sz, sz, sz)
     box.CFrame = ballPart.CFrame
-    box.Color = Color3.fromRGB(0, 225, 255)
+    box.Color = Color3.fromRGB(0, 235, 165)
     box.Material = Enum.Material.ForceField
     box.Transparency = State.HitboxTransparency
     box.CanCollide = false
@@ -618,7 +668,6 @@ local function attachHitboxToBall(ballPart)
     box.Anchored = false
     box.Massless = true
     box.Parent = parentTarget
-
     TrackedBallBoxes[ballPart] = box
 end
 
@@ -650,14 +699,12 @@ end)
 workspace.ChildRemoved:Connect(function(child)
     if State.SelectedGameGoalFX and isBallModel(child) then
         local root = getBallRootFromModel(child)
-        if root then
-            playGoalFXAt(root.Position)
-        end
+        if root then playGoalFXAt(root.Position) end
     end
 end)
 
 ---------------------------------------------------------------------
--- Enemy-Half Auto Corner & Auto Set Logic
+-- Smart Enemy Auto Corner (Picks Most Open Enemy Spot + Free Camera!)
 ---------------------------------------------------------------------
 local function getEnemyAndOwnCorners(originPos)
     local c = State.FieldCenter
@@ -670,8 +717,9 @@ local function getEnemyAndOwnCorners(originPos)
         local enemyZ = c.Z - playerSide * hl
         local ownZ = c.Z + playerSide * hl
         enemyCorners = {
-            Vector3.new(c.X - hw, c.Y, enemyZ), -- Left
-            Vector3.new(c.X + hw, c.Y, enemyZ), -- Right
+            Vector3.new(c.X - hw, c.Y, enemyZ),
+            Vector3.new(c.X + hw, c.Y, enemyZ),
+            Vector3.new(c.X, c.Y, enemyZ * 0.85 + c.Z * 0.15), -- Deep Mid
         }
         ownCorners = {
             Vector3.new(c.X - hw, c.Y, ownZ),
@@ -682,8 +730,9 @@ local function getEnemyAndOwnCorners(originPos)
         local enemyX = c.X - playerSide * hw
         local ownX = c.X + playerSide * hw
         enemyCorners = {
-            Vector3.new(enemyX, c.Y, c.Z - hl), -- Left
-            Vector3.new(enemyX, c.Y, c.Z + hl), -- Right
+            Vector3.new(enemyX, c.Y, c.Z - hl),
+            Vector3.new(enemyX, c.Y, c.Z + hl),
+            Vector3.new(enemyX * 0.85 + c.X * 0.15, c.Y, c.Z), -- Deep Mid
         }
         ownCorners = {
             Vector3.new(ownX, c.Y, c.Z - hl),
@@ -691,6 +740,64 @@ local function getEnemyAndOwnCorners(originPos)
         }
     end
     return enemyCorners, ownCorners
+end
+
+local function getOpponentsOnEnemyHalf(originPos)
+    local list = {}
+    local c = State.FieldCenter
+    local mySign = (State.SplitAxis == "Z") and ((originPos.Z >= c.Z) and 1 or -1) or ((originPos.X >= c.X) and 1 or -1)
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local r = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+            if r then
+                local pSign = (State.SplitAxis == "Z") and ((r.Position.Z >= c.Z) and 1 or -1) or ((r.Position.X >= c.X) and 1 or -1)
+                if pSign ~= mySign then
+                    table.insert(list, r.Position)
+                end
+            end
+        end
+    end
+    return list
+end
+
+local function computeSmartEnemyTargetPos(originPos)
+    local enemySpots = getEnemyAndOwnCorners(originPos)
+
+    if State.CornerMode == "Enemy Left" then
+        return enemySpots[1]
+    elseif State.CornerMode == "Enemy Right" then
+        return enemySpots[2]
+    elseif State.CornerMode == "Enemy Far" then
+        local d1 = (enemySpots[1] - originPos).Magnitude
+        local d2 = (enemySpots[2] - originPos).Magnitude
+        return (d1 >= d2) and enemySpots[1] or enemySpots[2]
+    elseif State.CornerMode == "Enemy Field" then
+        local idx = (math.floor(os.clock() * 0.7) % 3) + 1
+        return enemySpots[idx]
+    else
+        -- "Auto Smart": pick the enemy spot farthest from the nearest opponent!
+        local enemies = getOpponentsOnEnemyHalf(originPos)
+        if #enemies == 0 then
+            local idx = (math.floor(os.clock() * 0.6) % 2) + 1
+            return enemySpots[idx]
+        end
+
+        local bestSpot = enemySpots[1]
+        local bestClearance = -1
+        for _, spot in ipairs(enemySpots) do
+            local minEnemyDist = math.huge
+            for _, ePos in ipairs(enemies) do
+                local d = (spot - ePos).Magnitude
+                if d < minEnemyDist then minEnemyDist = d end
+            end
+            if minEnemyDist > bestClearance then
+                bestClearance = minEnemyDist
+                bestSpot = spot
+            end
+        end
+        return bestSpot
+    end
 end
 
 local function detectCourtInWorkspace()
@@ -738,34 +845,6 @@ local function findNearestTeammatePos(originPos)
     return bestPos
 end
 
-local function computeEnemyTargetDir(originPos)
-    local enemyCorners = getEnemyAndOwnCorners(originPos)
-    local targetPos
-
-    if State.CornerMode == "Enemy Left" then
-        targetPos = enemyCorners[1]
-    elseif State.CornerMode == "Enemy Right" then
-        targetPos = enemyCorners[2]
-    elseif State.CornerMode == "Enemy Field" then
-        -- Aim at center of enemy half with alternating spread angle
-        local mid = (enemyCorners[1] + enemyCorners[2]) * 0.5
-        local toMid = Vector3.new(mid.X - originPos.X, 0, mid.Z - originPos.Z)
-        local baseDir = (toMid.Magnitude > 0.1) and toMid.Unit or Vector3.new(0, 0, -1)
-        local side = (os.clock() % 2 < 1) and -1 or 1
-        local rad = math.rad(State.SpreadAngle * side)
-        local cosA, sinA = math.cos(rad), math.sin(rad)
-        return Vector3.new(baseDir.X * cosA - baseDir.Z * sinA, 0, baseDir.X * sinA + baseDir.Z * cosA).Unit
-    else
-        -- "Enemy Far": pick whichever enemy corner is farther from player
-        local d1 = (enemyCorners[1] - originPos).Magnitude
-        local d2 = (enemyCorners[2] - originPos).Magnitude
-        targetPos = (d1 >= d2) and enemyCorners[1] or enemyCorners[2]
-    end
-
-    local diff = Vector3.new(targetPos.X - originPos.X, 0, targetPos.Z - originPos.Z)
-    return (diff.Magnitude > 0.1) and diff.Unit or Vector3.new(0, 0, -1)
-end
-
 local previewPart, setPreviewPart, reachPart
 local cornerMarkers = {}
 
@@ -783,10 +862,10 @@ local function refreshCourtMarkers(originPos)
     end
     local enemyCorners, ownCorners = getEnemyAndOwnCorners(originPos)
     local all = {
-        { Pos = enemyCorners[1], Color = Color3.fromRGB(255, 75, 85) }, -- Enemy Red
-        { Pos = enemyCorners[2], Color = Color3.fromRGB(255, 75, 85) },
-        { Pos = ownCorners[1],   Color = Color3.fromRGB(65, 145, 255) }, -- Own Blue
-        { Pos = ownCorners[2],   Color = Color3.fromRGB(65, 145, 255) },
+        { Pos = enemyCorners[1], Color = Color3.fromRGB(0, 235, 165) }, -- Enemy Target Emerald
+        { Pos = enemyCorners[2], Color = Color3.fromRGB(0, 235, 165) },
+        { Pos = ownCorners[1],   Color = Color3.fromRGB(65, 120, 255) },
+        { Pos = ownCorners[2],   Color = Color3.fromRGB(65, 120, 255) },
     }
     for i = 1, 4 do
         local m = cornerMarkers[i]
@@ -797,35 +876,17 @@ local function refreshCourtMarkers(originPos)
             m.CanCollide = false
             m.Material = Enum.Material.Neon
             m.Transparency = 0.45
-            m.Size = Vector3.new(1.5, 6, 1.5)
+            m.Size = Vector3.new(1.4, 5.5, 1.4)
             m.Parent = workspace
             cornerMarkers[i] = m
         end
         m.Color = all[i].Color
-        m.Position = all[i].Pos + Vector3.new(0, 3, 0)
-    end
-end
-
-local function applyShiftLockStyleFace(root, hum, dir)
-    if hum then hum.AutoRotate = false end
-    local targetCF = CFrame.lookAt(root.Position, root.Position + Vector3.new(dir.X, 0, dir.Z))
-    if State.SmoothAimGuard then
-        root.CFrame = root.CFrame:Lerp(targetCF, 0.3)
-    else
-        root.CFrame = targetCF
-    end
-    if State.CameraFaceEnabled then
-        local cam = workspace.CurrentCamera
-        if cam then
-            local camPos = cam.CFrame.Position
-            local camTarget = CFrame.lookAt(camPos, camPos + Vector3.new(dir.X, -0.15, dir.Z))
-            cam.CFrame = State.SmoothAimGuard and cam.CFrame:Lerp(camTarget, 0.25) or camTarget
-        end
+        m.Position = all[i].Pos + Vector3.new(0, 2.75, 0)
     end
 end
 
 ---------------------------------------------------------------------
--- UI Builder (Mobile-Friendly UIScale + Floating VBL Button)
+-- NEW GUI: Obsidian Emerald Top-Nav Theme + Intro & Open/Close Tweens
 ---------------------------------------------------------------------
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = UI_NAME
@@ -842,9 +903,9 @@ end
 
 local function addStroke(inst, color, thickness, transparency)
     local s = Instance.new("UIStroke")
-    s.Color = color or Color3.fromRGB(60, 70, 95)
+    s.Color = color or Color3.fromRGB(0, 235, 165)
     s.Thickness = thickness or 1
-    s.Transparency = transparency or 0.35
+    s.Transparency = transparency or 0.45
     s.Parent = inst
     return s
 end
@@ -857,9 +918,7 @@ local function makeDraggable(dragHandle, targetFrame)
             dragStart = input.Position
             startPos = targetFrame.Position
             input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
-                    dragging = false
-                end
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
             end)
         end
     end)
@@ -879,92 +938,79 @@ local function makeDraggable(dragHandle, targetFrame)
     end)
 end
 
--- Floating Reopen Button
+-- Floating Reopen Pill
 local FloatingToggle = Instance.new("TextButton")
 FloatingToggle.Name = "VBLFloatingToggle"
-FloatingToggle.Size = UDim2.fromOffset(54, 54)
-FloatingToggle.Position = UDim2.new(0, 14, 0.5, -27)
-FloatingToggle.BackgroundColor3 = Color3.fromRGB(20, 26, 44)
+FloatingToggle.Size = UDim2.fromOffset(56, 56)
+FloatingToggle.Position = UDim2.new(0, 14, 0.5, -28)
+FloatingToggle.BackgroundColor3 = Color3.fromRGB(12, 16, 22)
 FloatingToggle.Font = Enum.Font.GothamBlack
 FloatingToggle.Text = "VBL"
-FloatingToggle.TextColor3 = Color3.fromRGB(0, 230, 255)
+FloatingToggle.TextColor3 = Color3.fromRGB(0, 235, 165)
 FloatingToggle.TextSize = 14
 FloatingToggle.ZIndex = 10
 FloatingToggle.Parent = ScreenGui
-addCorner(FloatingToggle, 27)
-addStroke(FloatingToggle, Color3.fromRGB(80, 145, 255), 2, 0.15)
+addCorner(FloatingToggle, 28)
+addStroke(FloatingToggle, Color3.fromRGB(0, 235, 165), 2, 0.15)
 makeDraggable(FloatingToggle, FloatingToggle)
 
--- Main Window (auto-scaled for phones)
+-- Main Window (Obsidian Emerald Top-Tab Layout)
 local MainFrame = Instance.new("Frame")
-MainFrame.Size = UDim2.fromOffset(580, 405)
-MainFrame.Position = UDim2.new(0.5, -290, 0.5, -202)
-MainFrame.BackgroundColor3 = Color3.fromRGB(13, 15, 24)
+MainFrame.Size = UDim2.fromOffset(560, 415)
+MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+MainFrame.BackgroundColor3 = Color3.fromRGB(11, 14, 20)
 MainFrame.BorderSizePixel = 0
 MainFrame.ClipsDescendants = true
+MainFrame.Visible = false
 MainFrame.Parent = ScreenGui
-addCorner(MainFrame, 14)
-addStroke(MainFrame, Color3.fromRGB(95, 140, 255), 1.4, 0.35)
+addCorner(MainFrame, 16)
+addStroke(MainFrame, Color3.fromRGB(0, 235, 165), 1.5, 0.35)
 
-local uiScale = Instance.new("UIScale")
 local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-uiScale.Scale = (vp.X < 750) and 0.78 or 1
-uiScale.Parent = MainFrame
+local BaseScale = (vp.X < 750) and 0.8 or 1
+local MainScale = Instance.new("UIScale")
+MainScale.Scale = 0.05
+MainScale.Parent = MainFrame
 
 local BgGrad = Instance.new("UIGradient")
 BgGrad.Color = ColorSequence.new({
-    ColorSequenceKeypoint.new(0, Color3.fromRGB(24, 30, 52)),
-    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(15, 18, 30)),
-    ColorSequenceKeypoint.new(1, Color3.fromRGB(28, 18, 46)),
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(14, 22, 26)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(10, 13, 18)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 24, 30)),
 })
-BgGrad.Rotation = 135
+BgGrad.Rotation = 125
 BgGrad.Parent = MainFrame
 
--- Lightweight Animated Background (6 orbs, throttled to 20fps)
-local BgLayer = Instance.new("Frame")
-BgLayer.Size = UDim2.fromScale(1, 1)
-BgLayer.BackgroundTransparency = 1
-BgLayer.ZIndex = 0
-BgLayer.Parent = MainFrame
+-- Glowing top accent stripe
+local AccentStripe = Instance.new("Frame")
+AccentStripe.Size = UDim2.new(1, 0, 0, 3)
+AccentStripe.BackgroundColor3 = Color3.fromRGB(0, 235, 165)
+AccentStripe.BorderSizePixel = 0
+AccentStripe.ZIndex = 3
+AccentStripe.Parent = MainFrame
 
-local Orbs = {}
-local orbPalette = {
-    Color3.fromRGB(65, 125, 255),
-    Color3.fromRGB(155, 75, 255),
-    Color3.fromRGB(0, 220, 255),
-}
+local StripeGrad = Instance.new("UIGradient")
+StripeGrad.Color = ColorSequence.new(Color3.fromRGB(0, 235, 165), Color3.fromRGB(0, 180, 255))
+StripeGrad.Parent = AccentStripe
 
-for i = 1, 6 do
-    local size = math.random(44, 96)
-    local orb = Instance.new("Frame")
-    orb.Size = UDim2.fromOffset(size, size)
-    orb.Position = UDim2.fromScale(math.random() * 0.9, math.random() * 0.9)
-    orb.BackgroundColor3 = orbPalette[(i % #orbPalette) + 1]
-    orb.BackgroundTransparency = 0.87
-    orb.BorderSizePixel = 0
-    orb.ZIndex = 0
-    orb.Parent = BgLayer
-    addCorner(orb, size)
-    table.insert(Orbs, { Frame = orb, SpeedX = (math.random() - 0.5) * 0.03, SpeedY = -0.025, Phase = i })
-end
-
+-- Header Bar
 local TopBar = Instance.new("Frame")
 TopBar.Size = UDim2.new(1, 0, 0, 46)
-TopBar.BackgroundColor3 = Color3.fromRGB(20, 24, 38)
-TopBar.BackgroundTransparency = 0.2
+TopBar.Position = UDim2.fromOffset(0, 3)
+TopBar.BackgroundColor3 = Color3.fromRGB(15, 20, 28)
 TopBar.BorderSizePixel = 0
 TopBar.ZIndex = 2
 TopBar.Parent = MainFrame
-addCorner(TopBar, 14)
 makeDraggable(TopBar, MainFrame)
 
 local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -100, 1, 0)
+Title.Size = UDim2.new(1, -110, 1, 0)
 Title.Position = UDim2.fromOffset(16, 0)
 Title.BackgroundTransparency = 1
-Title.Font = Enum.Font.GothamBold
-Title.Text = "VBL HUB v3  •  ENEMY CORNER & GOAL FX"
-Title.TextColor3 = Color3.fromRGB(238, 244, 255)
+Title.Font = Enum.Font.GothamBlack
+Title.Text = "VBL HUB v4  •  SMART AIM & GAME FX"
+Title.TextColor3 = Color3.fromRGB(235, 250, 245)
 Title.TextSize = 14
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.ZIndex = 2
@@ -972,56 +1018,111 @@ Title.Parent = TopBar
 
 local MinBtn = Instance.new("TextButton")
 MinBtn.Size = UDim2.fromOffset(32, 28)
-MinBtn.Position = UDim2.new(1, -40, 0.5, -14)
-MinBtn.BackgroundColor3 = Color3.fromRGB(38, 45, 66)
+MinBtn.Position = UDim2.new(1, -42, 0.5, -14)
+MinBtn.BackgroundColor3 = Color3.fromRGB(26, 34, 46)
 MinBtn.Font = Enum.Font.GothamBold
 MinBtn.Text = "—"
-MinBtn.TextColor3 = Color3.fromRGB(220, 228, 245)
+MinBtn.TextColor3 = Color3.fromRGB(0, 235, 165)
 MinBtn.TextSize = 15
 MinBtn.ZIndex = 2
 MinBtn.Parent = TopBar
 addCorner(MinBtn, 8)
 
-local function toggleMenu()
-    MainFrame.Visible = not MainFrame.Visible
-    FloatingToggle.BackgroundColor3 = MainFrame.Visible and Color3.fromRGB(20, 26, 44) or Color3.fromRGB(55, 105, 240)
-    FloatingToggle.TextColor3 = MainFrame.Visible and Color3.fromRGB(0, 230, 255) or Color3.fromRGB(255, 255, 255)
-end
+-- Top Horizontal Navigation Bar (Clean on Mobile & PC)
+local NavBar = Instance.new("Frame")
+NavBar.Size = UDim2.new(1, -24, 0, 34)
+NavBar.Position = UDim2.fromOffset(12, 54)
+NavBar.BackgroundColor3 = Color3.fromRGB(16, 22, 30)
+NavBar.BorderSizePixel = 0
+NavBar.ZIndex = 2
+NavBar.Parent = MainFrame
+addCorner(NavBar, 9)
+addStroke(NavBar, Color3.fromRGB(35, 50, 62), 1, 0.4)
 
-MinBtn.MouseButton1Click:Connect(toggleMenu)
-FloatingToggle.MouseButton1Click:Connect(toggleMenu)
-
--- Tabs
-local TabBar = Instance.new("Frame")
-TabBar.Size = UDim2.new(0, 136, 1, -60)
-TabBar.Position = UDim2.fromOffset(10, 52)
-TabBar.BackgroundColor3 = Color3.fromRGB(19, 22, 34)
-TabBar.BackgroundTransparency = 0.25
-TabBar.BorderSizePixel = 0
-TabBar.ZIndex = 2
-TabBar.Parent = MainFrame
-addCorner(TabBar, 10)
-addStroke(TabBar, Color3.fromRGB(50, 60, 90), 1, 0.4)
-
-local TabList = Instance.new("UIListLayout")
-TabList.Padding = UDim.new(0, 7)
-TabList.Parent = TabBar
-
-local TabPad = Instance.new("UIPadding")
-TabPad.PaddingTop = UDim.new(0, 10)
-TabPad.PaddingLeft = UDim.new(0, 8)
-TabPad.PaddingRight = UDim.new(0, 8)
-TabPad.Parent = TabBar
+local NavLayout = Instance.new("UIListLayout")
+NavLayout.FillDirection = Enum.FillDirection.Horizontal
+NavLayout.Padding = UDim.new(0, 6)
+NavLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+NavLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+NavLayout.Parent = NavBar
 
 local ContentHolder = Instance.new("Frame")
-ContentHolder.Size = UDim2.new(1, -164, 1, -60)
-ContentHolder.Position = UDim2.fromOffset(154, 52)
+ContentHolder.Size = UDim2.new(1, -24, 1, -104)
+ContentHolder.Position = UDim2.fromOffset(12, 94)
 ContentHolder.BackgroundTransparency = 1
 ContentHolder.ZIndex = 2
 ContentHolder.Parent = MainFrame
 
-local Pages = {}
-local TabButtons = {}
+-- Smooth Open / Close Tween Animation
+local isMenuOpen = false
+local function setMenuVisible(show)
+    isMenuOpen = show
+    if show then
+        MainFrame.Visible = true
+        MainScale.Scale = BaseScale * 0.78
+        TweenService:Create(MainScale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = BaseScale }):Play()
+        FloatingToggle.BackgroundColor3 = Color3.fromRGB(12, 16, 22)
+        FloatingToggle.TextColor3 = Color3.fromRGB(0, 235, 165)
+    else
+        local tw = TweenService:Create(MainScale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = BaseScale * 0.78 })
+        tw:Play()
+        tw.Completed:Connect(function()
+            if not isMenuOpen then MainFrame.Visible = false end
+        end)
+        FloatingToggle.BackgroundColor3 = Color3.fromRGB(0, 195, 135)
+        FloatingToggle.TextColor3 = Color3.fromRGB(10, 14, 18)
+    end
+end
+
+MinBtn.MouseButton1Click:Connect(function() setMenuVisible(false) end)
+FloatingToggle.MouseButton1Click:Connect(function() setMenuVisible(not isMenuOpen) end)
+
+-- Splash Intro Animation on Script Execution!
+task.spawn(function()
+    local splash = Instance.new("Frame")
+    splash.Size = UDim2.fromOffset(260, 74)
+    splash.AnchorPoint = Vector2.new(0.5, 0.5)
+    splash.Position = UDim2.new(0.5, 0, 0.5, 0)
+    splash.BackgroundColor3 = Color3.fromRGB(11, 15, 22)
+    splash.BackgroundTransparency = 1
+    splash.ZIndex = 20
+    splash.Parent = ScreenGui
+    addCorner(splash, 14)
+    addStroke(splash, Color3.fromRGB(0, 235, 165), 2, 0.2)
+
+    local sScale = Instance.new("UIScale")
+    sScale.Scale = 0.65
+    sScale.Parent = splash
+
+    local sText = Instance.new("TextLabel")
+    sText.Size = UDim2.fromScale(1, 1)
+    sText.BackgroundTransparency = 1
+    sText.Font = Enum.Font.GothamBlack
+    sText.Text = "VBL HUB v4"
+    sText.TextColor3 = Color3.fromRGB(0, 235, 165)
+    sText.TextSize = 24
+    sText.TextTransparency = 1
+    sText.ZIndex = 21
+    sText.Parent = splash
+
+    TweenService:Create(splash, TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.05 }):Play()
+    TweenService:Create(sText, TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { TextTransparency = 0 }):Play()
+    TweenService:Create(sScale, TweenInfo.new(0.38, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+
+    task.wait(0.85)
+
+    local outTw = TweenService:Create(splash, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { BackgroundTransparency = 1 })
+    TweenService:Create(sText, TweenInfo.new(0.24), { TextTransparency = 1 }):Play()
+    TweenService:Create(sScale, TweenInfo.new(0.24), { Scale = 1.15 }):Play()
+    outTw:Play()
+    outTw.Completed:Wait()
+    splash:Destroy()
+
+    setMenuVisible(true)
+end)
+
+-- Tabs Helper
+local Pages, TabButtons = {}, {}
 
 local function switchTab(name)
     for pageName, frame in pairs(Pages) do
@@ -1030,23 +1131,23 @@ local function switchTab(name)
     for btnName, btn in pairs(TabButtons) do
         local active = (btnName == name)
         TweenService:Create(btn, TweenInfo.new(0.16), {
-            BackgroundColor3 = active and Color3.fromRGB(65, 115, 255) or Color3.fromRGB(30, 34, 48),
-            TextColor3 = active and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(175, 185, 210),
+            BackgroundColor3 = active and Color3.fromRGB(0, 200, 140) or Color3.fromRGB(22, 30, 40),
+            TextColor3 = active and Color3.fromRGB(10, 14, 18) or Color3.fromRGB(175, 195, 205),
         }):Play()
     end
 end
 
 local function createTab(name)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 34)
-    btn.BackgroundColor3 = Color3.fromRGB(30, 34, 48)
-    btn.Font = Enum.Font.GothamSemibold
+    btn.Size = UDim2.new(0.32, 0, 0, 26)
+    btn.BackgroundColor3 = Color3.fromRGB(22, 30, 40)
+    btn.Font = Enum.Font.GothamBold
     btn.Text = name
-    btn.TextColor3 = Color3.fromRGB(175, 185, 210)
+    btn.TextColor3 = Color3.fromRGB(175, 195, 205)
     btn.TextSize = 12
     btn.ZIndex = 2
-    btn.Parent = TabBar
-    addCorner(btn, 8)
+    btn.Parent = NavBar
+    addCorner(btn, 7)
 
     local page = Instance.new("ScrollingFrame")
     page.Size = UDim2.fromScale(1, 1)
@@ -1066,38 +1167,37 @@ end
 
 local function addToggleRow(parentPage, labelText, initial, callback)
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, -8, 0, 42)
-    row.BackgroundColor3 = Color3.fromRGB(22, 26, 38)
-    row.BackgroundTransparency = 0.15
+    row.Size = UDim2.new(1, -8, 0, 40)
+    row.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
     row.BorderSizePixel = 0
     row.Parent = parentPage
-    addCorner(row, 10)
-    addStroke(row, Color3.fromRGB(50, 62, 90), 1, 0.45)
+    addCorner(row, 9)
+    addStroke(row, Color3.fromRGB(35, 52, 62), 1, 0.45)
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -94, 1, 0)
+    lbl.Size = UDim2.new(1, -90, 1, 0)
     lbl.Position = UDim2.fromOffset(12, 0)
     lbl.BackgroundTransparency = 1
     lbl.Font = Enum.Font.GothamSemibold
     lbl.Text = labelText
-    lbl.TextColor3 = Color3.fromRGB(230, 236, 250)
+    lbl.TextColor3 = Color3.fromRGB(230, 245, 242)
     lbl.TextSize = 12
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.Parent = row
 
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.fromOffset(68, 26)
-    btn.Position = UDim2.new(1, -78, 0.5, -13)
+    btn.Size = UDim2.fromOffset(66, 26)
+    btn.Position = UDim2.new(1, -76, 0.5, -13)
     btn.Font = Enum.Font.GothamBold
     btn.TextSize = 11
-    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
     btn.Parent = row
     addCorner(btn, 7)
 
     local value = initial
     local function refresh()
         btn.Text = value and "ON" or "OFF"
-        btn.BackgroundColor3 = value and Color3.fromRGB(45, 195, 120) or Color3.fromRGB(65, 72, 95)
+        btn.BackgroundColor3 = value and Color3.fromRGB(0, 210, 145) or Color3.fromRGB(45, 56, 68)
+        btn.TextColor3 = value and Color3.fromRGB(10, 14, 18) or Color3.fromRGB(210, 225, 230)
     end
     refresh()
 
@@ -1115,36 +1215,35 @@ end
 
 local function addSliderRow(parentPage, labelText, minVal, maxVal, initialVal, callback)
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, -8, 0, 52)
-    row.BackgroundColor3 = Color3.fromRGB(22, 26, 38)
-    row.BackgroundTransparency = 0.15
+    row.Size = UDim2.new(1, -8, 0, 50)
+    row.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
     row.BorderSizePixel = 0
     row.Parent = parentPage
-    addCorner(row, 10)
-    addStroke(row, Color3.fromRGB(50, 62, 90), 1, 0.45)
+    addCorner(row, 9)
+    addStroke(row, Color3.fromRGB(35, 52, 62), 1, 0.45)
 
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(1, -24, 0, 20)
-    lbl.Position = UDim2.fromOffset(12, 5)
+    lbl.Position = UDim2.fromOffset(12, 4)
     lbl.BackgroundTransparency = 1
     lbl.Font = Enum.Font.GothamSemibold
     lbl.Text = string.format("%s: %d", labelText, initialVal)
-    lbl.TextColor3 = Color3.fromRGB(230, 236, 250)
+    lbl.TextColor3 = Color3.fromRGB(230, 245, 242)
     lbl.TextSize = 12
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.Parent = row
 
     local track = Instance.new("Frame")
     track.Size = UDim2.new(1, -24, 0, 12)
-    track.Position = UDim2.fromOffset(12, 30)
-    track.BackgroundColor3 = Color3.fromRGB(38, 44, 62)
+    track.Position = UDim2.fromOffset(12, 29)
+    track.BackgroundColor3 = Color3.fromRGB(28, 38, 48)
     track.BorderSizePixel = 0
     track.Parent = row
     addCorner(track, 6)
 
     local fill = Instance.new("Frame")
     fill.Size = UDim2.fromScale((initialVal - minVal) / (maxVal - minVal), 1)
-    fill.BackgroundColor3 = Color3.fromRGB(65, 115, 255)
+    fill.BackgroundColor3 = Color3.fromRGB(0, 215, 150)
     fill.BorderSizePixel = 0
     fill.Parent = track
     addCorner(fill, 6)
@@ -1177,28 +1276,39 @@ local function addSliderRow(parentPage, labelText, minVal, maxVal, initialVal, c
 end
 
 ---------------------------------------------------------------------
--- Page 1: Visual Catalog (with Game Goal FX & Game Ball Skin Scanner)
+-- Page 1: Visual Catalog + Deep Game Asset Scanner
 ---------------------------------------------------------------------
-local CatalogPage = createTab("Visual Catalog")
+local CatalogPage = createTab("Visuals & Game FX")
 
 local SearchBox = Instance.new("TextBox")
-SearchBox.Size = UDim2.new(1, -116, 0, 32)
-SearchBox.BackgroundColor3 = Color3.fromRGB(24, 28, 40)
-SearchBox.PlaceholderText = "Search Goal FX, skins, Headless..."
-SearchBox.PlaceholderColor3 = Color3.fromRGB(120, 130, 155)
+SearchBox.Size = UDim2.new(1, -196, 0, 30)
+SearchBox.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
+SearchBox.PlaceholderText = "Search skins, Goal FX, game items..."
+SearchBox.PlaceholderColor3 = Color3.fromRGB(115, 135, 145)
 SearchBox.Text = ""
-SearchBox.TextColor3 = Color3.fromRGB(235, 240, 255)
+SearchBox.TextColor3 = Color3.fromRGB(235, 250, 245)
 SearchBox.Font = Enum.Font.Gotham
 SearchBox.TextSize = 12
 SearchBox.ClearTextOnFocus = false
 SearchBox.Parent = CatalogPage
 addCorner(SearchBox, 8)
-addStroke(SearchBox, Color3.fromRGB(50, 60, 85), 1, 0.4)
+addStroke(SearchBox, Color3.fromRGB(38, 56, 66), 1, 0.4)
+
+local ScanBtn = Instance.new("TextButton")
+ScanBtn.Size = UDim2.fromOffset(92, 30)
+ScanBtn.Position = UDim2.new(1, -188, 0, 0)
+ScanBtn.BackgroundColor3 = Color3.fromRGB(0, 175, 225)
+ScanBtn.Font = Enum.Font.GothamBold
+ScanBtn.Text = "Scan Game"
+ScanBtn.TextColor3 = Color3.fromRGB(10, 14, 18)
+ScanBtn.TextSize = 11
+ScanBtn.Parent = CatalogPage
+addCorner(ScanBtn, 8)
 
 local ResetAllBtn = Instance.new("TextButton")
-ResetAllBtn.Size = UDim2.fromOffset(102, 32)
-ResetAllBtn.Position = UDim2.new(1, -108, 0, 0)
-ResetAllBtn.BackgroundColor3 = Color3.fromRGB(190, 55, 65)
+ResetAllBtn.Size = UDim2.fromOffset(84, 30)
+ResetAllBtn.Position = UDim2.new(1, -90, 0, 0)
+ResetAllBtn.BackgroundColor3 = Color3.fromRGB(205, 58, 72)
 ResetAllBtn.Font = Enum.Font.GothamBold
 ResetAllBtn.Text = "Reset All"
 ResetAllBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -1208,8 +1318,8 @@ addCorner(ResetAllBtn, 8)
 ResetAllBtn.MouseButton1Click:Connect(clearAllVisuals)
 
 local FilterBar = Instance.new("ScrollingFrame")
-FilterBar.Size = UDim2.new(1, -8, 0, 32)
-FilterBar.Position = UDim2.fromOffset(0, 38)
+FilterBar.Size = UDim2.new(1, -8, 0, 30)
+FilterBar.Position = UDim2.fromOffset(0, 36)
 FilterBar.BackgroundTransparency = 1
 FilterBar.ScrollBarThickness = 0
 FilterBar.AutomaticCanvasSize = Enum.AutomaticSize.X
@@ -1223,13 +1333,13 @@ FilterLayout.Parent = FilterBar
 
 local GridHolder = Instance.new("Frame")
 GridHolder.Size = UDim2.new(1, 0, 0, 0)
-GridHolder.Position = UDim2.fromOffset(0, 76)
+GridHolder.Position = UDim2.fromOffset(0, 72)
 GridHolder.AutomaticSize = Enum.AutomaticSize.Y
 GridHolder.BackgroundTransparency = 1
 GridHolder.Parent = CatalogPage
 
 local CatalogGrid = Instance.new("UIGridLayout")
-CatalogGrid.CellSize = UDim2.fromOffset(196, 102)
+CatalogGrid.CellSize = UDim2.fromOffset(170, 96)
 CatalogGrid.CellPadding = UDim2.fromOffset(8, 8)
 CatalogGrid.Parent = GridHolder
 
@@ -1248,11 +1358,11 @@ end
 local FilterButtons = {}
 local function createFilterPill(label, catKey)
     local pill = Instance.new("TextButton")
-    pill.Size = UDim2.fromOffset(64, 26)
-    pill.BackgroundColor3 = (catKey == "All") and Color3.fromRGB(65, 115, 255) or Color3.fromRGB(28, 32, 46)
-    pill.Font = Enum.Font.GothamSemibold
+    pill.Size = UDim2.fromOffset(66, 26)
+    pill.BackgroundColor3 = (catKey == "All") and Color3.fromRGB(0, 200, 140) or Color3.fromRGB(22, 30, 40)
+    pill.Font = Enum.Font.GothamBold
     pill.Text = label
-    pill.TextColor3 = Color3.fromRGB(235, 240, 255)
+    pill.TextColor3 = (catKey == "All") and Color3.fromRGB(10, 14, 18) or Color3.fromRGB(190, 210, 220)
     pill.TextSize = 11
     pill.Parent = FilterBar
     addCorner(pill, 7)
@@ -1261,15 +1371,17 @@ local function createFilterPill(label, catKey)
     pill.MouseButton1Click:Connect(function()
         ActiveFilter = catKey
         for k, b in pairs(FilterButtons) do
-            b.BackgroundColor3 = (k == catKey) and Color3.fromRGB(65, 115, 255) or Color3.fromRGB(28, 32, 46)
+            local on = (k == catKey)
+            b.BackgroundColor3 = on and Color3.fromRGB(0, 200, 140) or Color3.fromRGB(22, 30, 40)
+            b.TextColor3 = on and Color3.fromRGB(10, 14, 18) or Color3.fromRGB(190, 210, 220)
         end
         refreshCatalogVisibility()
     end)
 end
 
 createFilterPill("All", "All")
-createFilterPill("Goal FX", "GoalFX")
-createFilterPill("Game Skin", "GameSkin")
+createFilterPill("Game FX", "GoalFX")
+createFilterPill("Game Items", "GameItem")
 createFilterPill("Avatar", "Avatar")
 createFilterPill("Skins", "Skin")
 createFilterPill("Auras", "Aura")
@@ -1278,61 +1390,60 @@ createFilterPill("Ball FX", "BallFX")
 
 local function addCatalogCard(item)
     local card = Instance.new("Frame")
-    card.BackgroundColor3 = Color3.fromRGB(22, 26, 38)
-    card.BackgroundTransparency = 0.12
+    card.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
     card.BorderSizePixel = 0
     card.Parent = GridHolder
     addCorner(card, 10)
-    addStroke(card, item.Primary or Color3.fromRGB(80, 130, 255), 1, 0.45)
+    addStroke(card, item.Primary or Color3.fromRGB(0, 225, 165), 1, 0.45)
 
     local swatch = Instance.new("Frame")
-    swatch.Size = UDim2.fromOffset(9, 78)
-    swatch.Position = UDim2.fromOffset(9, 12)
-    swatch.BackgroundColor3 = item.Primary or Color3.fromRGB(80, 130, 255)
+    swatch.Size = UDim2.fromOffset(7, 74)
+    swatch.Position = UDim2.fromOffset(8, 11)
+    swatch.BackgroundColor3 = item.Primary or Color3.fromRGB(0, 225, 165)
     swatch.BorderSizePixel = 0
     swatch.Parent = card
-    addCorner(swatch, 5)
+    addCorner(swatch, 4)
 
     local nameLbl = Instance.new("TextLabel")
-    nameLbl.Size = UDim2.new(1, -28, 0, 20)
-    nameLbl.Position = UDim2.fromOffset(25, 10)
+    nameLbl.Size = UDim2.new(1, -24, 0, 18)
+    nameLbl.Position = UDim2.fromOffset(21, 10)
     nameLbl.BackgroundTransparency = 1
     nameLbl.Font = Enum.Font.GothamBold
     nameLbl.Text = item.Name
-    nameLbl.TextColor3 = Color3.fromRGB(240, 245, 255)
-    nameLbl.TextSize = 13
+    nameLbl.TextColor3 = Color3.fromRGB(238, 250, 246)
+    nameLbl.TextSize = 12
     nameLbl.TextXAlignment = Enum.TextXAlignment.Left
     nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
     nameLbl.Parent = card
 
     local subLbl = Instance.new("TextLabel")
-    subLbl.Size = UDim2.new(1, -28, 0, 16)
-    subLbl.Position = UDim2.fromOffset(25, 31)
+    subLbl.Size = UDim2.new(1, -24, 0, 15)
+    subLbl.Position = UDim2.fromOffset(21, 29)
     subLbl.BackgroundTransparency = 1
     subLbl.Font = Enum.Font.Gotham
     subLbl.Text = item.Category .. " • " .. (item.Rarity or "Game")
-    subLbl.TextColor3 = Color3.fromRGB(155, 165, 190)
-    subLbl.TextSize = 11
+    subLbl.TextColor3 = Color3.fromRGB(145, 168, 178)
+    subLbl.TextSize = 10
     subLbl.TextXAlignment = Enum.TextXAlignment.Left
     subLbl.Parent = card
 
     local applyBtn = Instance.new("TextButton")
-    applyBtn.Size = UDim2.new(1, -34, 0, 26)
-    applyBtn.Position = UDim2.fromOffset(25, 64)
-    applyBtn.BackgroundColor3 = Color3.fromRGB(50, 95, 220)
-    applyBtn.Font = Enum.Font.GothamSemibold
-    applyBtn.Text = (item.Category == "GoalFX") and "Equip & Test" or "Equip Visual"
-    applyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    applyBtn.Size = UDim2.new(1, -28, 0, 25)
+    applyBtn.Position = UDim2.fromOffset(21, 60)
+    applyBtn.BackgroundColor3 = Color3.fromRGB(0, 185, 130)
+    applyBtn.Font = Enum.Font.GothamBold
+    applyBtn.Text = (item.Category == "GoalFX") and "Equip & Test" or "Equip"
+    applyBtn.TextColor3 = Color3.fromRGB(10, 14, 18)
     applyBtn.TextSize = 11
     applyBtn.Parent = card
-    addCorner(applyBtn, 7)
+    addCorner(applyBtn, 6)
 
     applyBtn.MouseButton1Click:Connect(function()
         applyCatalogItem(item)
         applyBtn.Text = "Applied ✓"
-        task.delay(1.0, function()
+        task.delay(0.9, function()
             if applyBtn and applyBtn.Parent then
-                applyBtn.Text = (item.Category == "GoalFX") and "Equip & Test" or "Equip Visual"
+                applyBtn.Text = (item.Category == "GoalFX") and "Equip & Test" or "Equip"
             end
         end)
     end)
@@ -1348,60 +1459,64 @@ for _, item in ipairs(CatalogItems) do
     addCatalogCard(item)
 end
 
--- One-time lightweight scan of ReplicatedStorage for Game Goal FX & Game Ball Skins
-task.spawn(function()
-    local seenGoal, seenSkin = {}, {}
-    local goalCount, skinCount = 0, 0
+local scannedNames = {}
+local function scanGameAssets()
+    local added = 0
     for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-        local lname = string.lower(obj.Name)
-        local pname = obj.Parent and string.lower(obj.Parent.Name) or ""
+        if added >= 40 then break end
+        if not scannedNames[obj.Name] and #obj.Name > 2 then
+            local lname = string.lower(obj.Name)
+            local pname = obj.Parent and string.lower(obj.Parent.Name) or ""
+            local isGoalLike = string.find(lname, "goal", 1, true) or string.find(lname, "score", 1, true)
+                or string.find(pname, "goal", 1, true) or string.find(pname, "score", 1, true)
+                or string.find(pname, "effect", 1, true) or string.find(pname, "vfx", 1, true)
 
-        if goalCount < 20 and not seenGoal[obj.Name] then
-            if (string.find(lname, "goal", 1, true) or string.find(lname, "score", 1, true) or string.find(pname, "goal", 1, true) or string.find(pname, "score", 1, true) or string.find(pname, "vfx", 1, true))
-                and (obj:IsA("ParticleEmitter") or obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Attachment")) then
-                seenGoal[obj.Name] = true
-                goalCount += 1
+            if isGoalLike and (obj:IsA("ParticleEmitter") or obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Attachment")) then
+                scannedNames[obj.Name] = true
+                added += 1
                 addCatalogCard({
                     Id = "goalfx_" .. obj.Name,
                     Name = obj.Name,
                     Category = "GoalFX",
-                    Rarity = "In-Game",
-                    Primary = Color3.fromRGB(255, 165, 55),
-                    Template = obj,
-                })
-            end
-        end
-
-        if skinCount < 20 and not seenSkin[obj.Name] then
-            if (string.find(pname, "ball", 1, true) or string.find(pname, "skin", 1, true))
-                and (obj:IsA("MeshPart") or obj:IsA("SpecialMesh") or obj:IsA("Texture") or obj:IsA("Trail")) then
-                seenSkin[obj.Name] = true
-                skinCount += 1
-                addCatalogCard({
-                    Id = "gameskin_" .. obj.Name,
-                    Name = obj.Name,
-                    Category = "GameSkin",
                     Rarity = obj.ClassName,
-                    Primary = Color3.fromRGB(95, 220, 255),
+                    Primary = Color3.fromRGB(255, 175, 55),
+                    Template = obj,
+                })
+            elseif obj:IsA("Accessory") or obj:IsA("Shirt") or obj:IsA("Pants") or obj:IsA("Trail") or obj:IsA("ParticleEmitter")
+                or (obj:IsA("MeshPart") and (string.find(lname, "ball", 1, true) or string.find(pname, "ball", 1, true) or string.find(pname, "skin", 1, true))) then
+                scannedNames[obj.Name] = true
+                added += 1
+                addCatalogCard({
+                    Id = "gameitem_" .. obj.Name,
+                    Name = obj.Name,
+                    Category = "GameItem",
+                    Rarity = obj.ClassName,
+                    Primary = Color3.fromRGB(0, 195, 255),
                     Template = obj,
                 })
             end
         end
-        if goalCount >= 20 and skinCount >= 20 then break end
     end
-end)
+    ScanBtn.Text = "Found +" .. tostring(added)
+    task.delay(1.4, function()
+        if ScanBtn and ScanBtn.Parent then ScanBtn.Text = "Scan Game" end
+    end)
+    refreshCatalogVisibility()
+end
 
+ScanBtn.MouseButton1Click:Connect(scanGameAssets)
+task.spawn(scanGameAssets)
 SearchBox:GetPropertyChangedSignal("Text"):Connect(refreshCatalogVisibility)
 
 ---------------------------------------------------------------------
--- Page 2: Enemy Corner & Auto Set
+-- Page 2: Smart Corner & Auto Set (Free Camera!)
 ---------------------------------------------------------------------
-local CornerPage = createTab("Corner & Set")
+local CornerPage = createTab("Smart Aim")
 local CornerLayout = Instance.new("UIListLayout")
 CornerLayout.Padding = UDim.new(0, 8)
 CornerLayout.Parent = CornerPage
 
-local setAutoCornerUI = addToggleRow(CornerPage, "Enemy Auto Corner (Key: G)", State.AutoCornerEnabled, function(v)
+local setAutoCornerUI = addToggleRow(CornerPage, "Smart Enemy Corner (Key: G)", State.AutoCornerEnabled, function(v)
     State.AutoCornerEnabled = v
     MarkersDirty = true
 end)
@@ -1410,51 +1525,46 @@ local setAutoSetUI = addToggleRow(CornerPage, "Auto Set Teammate (Key: F)", Stat
     State.AutoSetEnabled = v
 end)
 
-addToggleRow(CornerPage, "Auto-Face Target (ShiftLock)", State.AutoFaceEnabled, function(v)
-    State.AutoFaceEnabled = v
+addToggleRow(CornerPage, "Free Camera (Face Only on Jump/Ball)", State.AutoFaceOnHitOnly, function(v)
+    State.AutoFaceOnHitOnly = v
 end)
 
-addToggleRow(CornerPage, "Also Aim Camera", State.CameraFaceEnabled, function(v)
-    State.CameraFaceEnabled = v
-end)
-
-addToggleRow(CornerPage, "Show Court Markers (Red=Enemy)", State.ShowCourtBounds, function(v)
+addToggleRow(CornerPage, "Show Court Markers (Green=Enemy)", State.ShowCourtBounds, function(v)
     State.ShowCourtBounds = v
     MarkersDirty = true
 end)
 
--- Mode & Axis Selector Row
+-- Mode & Axis Selector
 do
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, -8, 0, 42)
-    row.BackgroundColor3 = Color3.fromRGB(22, 26, 38)
-    row.BackgroundTransparency = 0.15
+    row.Size = UDim2.new(1, -8, 0, 40)
+    row.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
     row.BorderSizePixel = 0
     row.Parent = CornerPage
-    addCorner(row, 10)
-    addStroke(row, Color3.fromRGB(50, 62, 90), 1, 0.45)
+    addCorner(row, 9)
+    addStroke(row, Color3.fromRGB(35, 52, 62), 1, 0.45)
 
-    local modes = { "Enemy Far", "Enemy Left", "Enemy Right", "Enemy Field" }
+    local modes = { "Auto Smart", "Enemy Far", "Enemy Left", "Enemy Right", "Enemy Field" }
     local modeIdx = 1
 
     local modeBtn = Instance.new("TextButton")
-    modeBtn.Size = UDim2.new(0.55, -8, 0, 28)
+    modeBtn.Size = UDim2.new(0.58, -8, 0, 26)
     modeBtn.Position = UDim2.fromOffset(8, 7)
-    modeBtn.BackgroundColor3 = Color3.fromRGB(65, 115, 255)
+    modeBtn.BackgroundColor3 = Color3.fromRGB(0, 195, 135)
     modeBtn.Font = Enum.Font.GothamBold
     modeBtn.Text = "Mode: " .. State.CornerMode
-    modeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    modeBtn.TextColor3 = Color3.fromRGB(10, 14, 18)
     modeBtn.TextSize = 11
     modeBtn.Parent = row
     addCorner(modeBtn, 7)
 
     local axisBtn = Instance.new("TextButton")
-    axisBtn.Size = UDim2.new(0.45, -10, 0, 28)
-    axisBtn.Position = UDim2.new(0.55, 2, 0, 7)
-    axisBtn.BackgroundColor3 = Color3.fromRGB(130, 80, 225)
+    axisBtn.Size = UDim2.new(0.42, -10, 0, 26)
+    axisBtn.Position = UDim2.new(0.58, 2, 0, 7)
+    axisBtn.BackgroundColor3 = Color3.fromRGB(0, 155, 215)
     axisBtn.Font = Enum.Font.GothamBold
     axisBtn.Text = "Net Axis: " .. State.SplitAxis
-    axisBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    axisBtn.TextColor3 = Color3.fromRGB(10, 14, 18)
     axisBtn.TextSize = 11
     axisBtn.Parent = row
     addCorner(axisBtn, 7)
@@ -1474,30 +1584,30 @@ end
 
 do
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, -8, 0, 38)
+    row.Size = UDim2.new(1, -8, 0, 36)
     row.BackgroundTransparency = 1
     row.Parent = CornerPage
 
     local setBtn = Instance.new("TextButton")
     setBtn.Size = UDim2.new(0.5, -4, 1, 0)
-    setBtn.BackgroundColor3 = Color3.fromRGB(45, 90, 200)
+    setBtn.BackgroundColor3 = Color3.fromRGB(0, 175, 130)
     setBtn.Font = Enum.Font.GothamBold
     setBtn.Text = "Set Net Center = Me"
-    setBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    setBtn.TextColor3 = Color3.fromRGB(10, 14, 18)
     setBtn.TextSize = 11
     setBtn.Parent = row
-    addCorner(setBtn, 9)
+    addCorner(setBtn, 8)
 
     local detectBtn = Instance.new("TextButton")
     detectBtn.Size = UDim2.new(0.5, -4, 1, 0)
     detectBtn.Position = UDim2.new(0.5, 4, 0, 0)
-    detectBtn.BackgroundColor3 = Color3.fromRGB(40, 145, 115)
+    detectBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 210)
     detectBtn.Font = Enum.Font.GothamBold
     detectBtn.Text = "Auto-Detect Court"
-    detectBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    detectBtn.TextColor3 = Color3.fromRGB(10, 14, 18)
     detectBtn.TextSize = 11
     detectBtn.Parent = row
-    addCorner(detectBtn, 9)
+    addCorner(detectBtn, 8)
 
     setBtn.MouseButton1Click:Connect(function()
         local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
@@ -1520,19 +1630,9 @@ do
     end)
 end
 
-addSliderRow(CornerPage, "Court Width", 20, 140, State.FieldWidth, function(v)
-    State.FieldWidth = v
-    MarkersDirty = true
-end)
-
-addSliderRow(CornerPage, "Court Length", 20, 180, State.FieldLength, function(v)
-    State.FieldLength = v
-    MarkersDirty = true
-end)
-
-addSliderRow(CornerPage, "Enemy Field Spread", 10, 65, State.SpreadAngle, function(v)
-    State.SpreadAngle = v
-end)
+addSliderRow(CornerPage, "Hit Trigger Range", 8, 35, State.HitRange, function(v) State.HitRange = v end)
+addSliderRow(CornerPage, "Court Width", 20, 140, State.FieldWidth, function(v) State.FieldWidth = v; MarkersDirty = true end)
+addSliderRow(CornerPage, "Court Length", 20, 180, State.FieldLength, function(v) State.FieldLength = v; MarkersDirty = true end)
 
 ---------------------------------------------------------------------
 -- Page 3: Hitbox & Safe Guard
@@ -1547,46 +1647,30 @@ addToggleRow(HitboxPage, "Ball Hitbox Expander (Low-Lag)", State.HitboxEnabled, 
     syncBallHitboxesNow()
 end)
 
-addSliderRow(HitboxPage, "Ball Hitbox Size", 4, 26, State.HitboxSize, function(v)
+addSliderRow(HitboxPage, "Ball Hitbox Size", 4, 24, State.HitboxSize, function(v)
     State.HitboxSize = v
     refreshExistingBoxProps()
 end)
 
-addSliderRow(HitboxPage, "Hitbox Transparency (%)", 30, 95, math.floor(State.HitboxTransparency * 100), function(v)
+addSliderRow(HitboxPage, "Hitbox Transparency (%)", 35, 95, math.floor(State.HitboxTransparency * 100), function(v)
     State.HitboxTransparency = v / 100
     refreshExistingBoxProps()
 end)
 
-addToggleRow(HitboxPage, "Smooth Aim Guard (Anti-Snap)", State.SmoothAimGuard, function(v)
-    State.SmoothAimGuard = v
-end)
-
+addToggleRow(HitboxPage, "Smooth Aim Guard (Anti-Snap)", State.SmoothAimGuard, function(v) State.SmoothAimGuard = v end)
 addToggleRow(HitboxPage, "Safe Hitbox Cap (Max 16)", State.SafeHitboxCap, function(v)
     State.SafeHitboxCap = v
     refreshExistingBoxProps()
 end)
-
-addToggleRow(HitboxPage, "Mobile Low-Lag Mode (No BG Anim)", State.LowLagMode, function(v)
-    State.LowLagMode = v
-    BgLayer.Visible = not v
-end)
-
-addToggleRow(HitboxPage, "Player Reach Sphere (Visual)", State.ReachSphereEnabled, function(v)
-    State.ReachSphereEnabled = v
-end)
-
-addSliderRow(HitboxPage, "Reach Sphere Radius", 5, 22, State.ReachRadius, function(v)
-    State.ReachRadius = v
-end)
+addToggleRow(HitboxPage, "Player Reach Sphere (Visual)", State.ReachSphereEnabled, function(v) State.ReachSphereEnabled = v end)
+addSliderRow(HitboxPage, "Reach Sphere Radius", 5, 22, State.ReachRadius, function(v) State.ReachRadius = v end)
 
 ---------------------------------------------------------------------
--- Single Shared RenderStepped Loop (Zero-Lag Mobile Optimized)
+-- Single Shared RenderStepped Loop (Zero-Lag, Free Camera)
 ---------------------------------------------------------------------
-local orbAccum = 0
 local lastSideSign = 0
 
-RunService.RenderStepped:Connect(function(dt)
-    -- 1. Sync active ball hitbox CFrames (O(1) per active ball)
+RunService.RenderStepped:Connect(function()
     if State.HitboxEnabled then
         for ballPart, box in pairs(TrackedBallBoxes) do
             if ballPart and ballPart.Parent and box and box.Parent then
@@ -1598,30 +1682,11 @@ RunService.RenderStepped:Connect(function(dt)
         end
     end
 
-    -- 2. Throttled background orbs (20fps, skipped if hidden or LowLagMode)
-    if MainFrame.Visible and not State.LowLagMode then
-        orbAccum += dt
-        if orbAccum >= 0.05 then
-            local step = orbAccum
-            orbAccum = 0
-            local t = os.clock()
-            BgGrad.Rotation = 135 + math.sin(t * 0.35) * 30
-            for _, o in ipairs(Orbs) do
-                local p = o.Frame.Position
-                local nx = (p.X.Scale + o.SpeedX * step) % 1
-                local ny = p.Y.Scale + o.SpeedY * step
-                if ny < -0.2 then ny = 1.05 end
-                o.Frame.Position = UDim2.fromScale(nx, ny)
-            end
-        end
-    end
-
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not root then return end
 
-    -- 3. Update court markers only when dirty or player crosses net
     local sideSign = (State.SplitAxis == "Z") and ((root.Position.Z >= State.FieldCenter.Z) and 1 or -1) or ((root.Position.X >= State.FieldCenter.X) and 1 or -1)
     if MarkersDirty or sideSign ~= lastSideSign then
         lastSideSign = sideSign
@@ -1629,7 +1694,6 @@ RunService.RenderStepped:Connect(function(dt)
         refreshCourtMarkers(root.Position)
     end
 
-    -- 4. Reach Sphere
     if State.ReachSphereEnabled then
         if not reachPart or not reachPart.Parent then
             reachPart = Instance.new("Part")
@@ -1638,8 +1702,8 @@ RunService.RenderStepped:Connect(function(dt)
             reachPart.Anchored = true
             reachPart.CanCollide = false
             reachPart.Material = Enum.Material.ForceField
-            reachPart.Color = Color3.fromRGB(0, 225, 255)
-            reachPart.Transparency = 0.65
+            reachPart.Color = Color3.fromRGB(0, 235, 165)
+            reachPart.Transparency = 0.68
             reachPart.Parent = workspace
         end
         local d = State.ReachRadius * 2
@@ -1650,24 +1714,33 @@ RunService.RenderStepped:Connect(function(dt)
         reachPart = nil
     end
 
+    -- Check if player is jumping or ball is within HitRange (so normal running & camera stay 100% free!)
+    local isAirborne = hum and (hum:GetState() == Enum.HumanoidStateType.Jumping or hum:GetState() == Enum.HumanoidStateType.Freefall)
+    local shouldFaceNow = (not State.AutoFaceOnHitOnly) or isAirborne or (getClosestBallDist(root.Position) <= State.HitRange)
     local alignedThisFrame = false
 
-    -- 5. Enemy Auto Corner
+    -- Smart Enemy Auto Corner
     if State.AutoCornerEnabled then
-        local dir = computeEnemyTargetDir(root.Position)
-        if State.AutoFaceEnabled then
-            applyShiftLockStyleFace(root, hum, dir)
+        local targetPos = computeSmartEnemyTargetPos(root.Position)
+        local flat = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
+        local dir = (flat.Magnitude > 0.1) and flat.Unit or Vector3.new(0, 0, -1)
+
+        if shouldFaceNow then
+            if hum then hum.AutoRotate = false end
+            local targetCF = CFrame.lookAt(root.Position, root.Position + dir)
+            root.CFrame = State.SmoothAimGuard and root.CFrame:Lerp(targetCF, 0.32) or targetCF
             alignedThisFrame = true
         end
+
         if not previewPart or not previewPart.Parent then
             previewPart = Instance.new("Part")
             previewPart.Name = "AutoCornerPreview"
             previewPart.Anchored = true
             previewPart.CanCollide = false
             previewPart.Material = Enum.Material.Neon
-            previewPart.Color = Color3.fromRGB(255, 85, 95)
+            previewPart.Color = Color3.fromRGB(0, 235, 165)
             previewPart.Transparency = 0.3
-            previewPart.Size = Vector3.new(0.28, 0.28, 18)
+            previewPart.Size = Vector3.new(0.26, 0.26, 18)
             previewPart.Parent = workspace
         end
         local startPos = root.Position + Vector3.new(0, 0.5, 0)
@@ -1678,24 +1751,28 @@ RunService.RenderStepped:Connect(function(dt)
         previewPart = nil
     end
 
-    -- 6. Auto Set
+    -- Auto Set
     if State.AutoSetEnabled then
         local targetPos = findNearestTeammatePos(root.Position) or State.FieldCenter
-        local flatDir = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
-        local dir = (flatDir.Magnitude > 0.1) and flatDir.Unit or root.CFrame.LookVector
-        if State.AutoFaceEnabled and not alignedThisFrame then
-            applyShiftLockStyleFace(root, hum, dir)
+        local flat = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
+        local dir = (flat.Magnitude > 0.1) and flat.Unit or root.CFrame.LookVector
+
+        if shouldFaceNow and not alignedThisFrame then
+            if hum then hum.AutoRotate = false end
+            local targetCF = CFrame.lookAt(root.Position, root.Position + dir)
+            root.CFrame = State.SmoothAimGuard and root.CFrame:Lerp(targetCF, 0.32) or targetCF
             alignedThisFrame = true
         end
+
         if not setPreviewPart or not setPreviewPart.Parent then
             setPreviewPart = Instance.new("Part")
             setPreviewPart.Name = "AutoSetPreview"
             setPreviewPart.Anchored = true
             setPreviewPart.CanCollide = false
             setPreviewPart.Material = Enum.Material.Neon
-            setPreviewPart.Color = Color3.fromRGB(70, 245, 150)
+            setPreviewPart.Color = Color3.fromRGB(0, 185, 255)
             setPreviewPart.Transparency = 0.3
-            setPreviewPart.Size = Vector3.new(0.26, 0.26, 14)
+            setPreviewPart.Size = Vector3.new(0.24, 0.24, 14)
             setPreviewPart.Parent = workspace
         end
         local startPos = root.Position + Vector3.new(0, 2.2, 0)
@@ -1717,7 +1794,7 @@ end)
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == State.ToggleKey then
-        toggleMenu()
+        setMenuVisible(not isMenuOpen)
     elseif input.KeyCode == State.CornerKey then
         State.AutoCornerEnabled = not State.AutoCornerEnabled
         MarkersDirty = true
@@ -1728,4 +1805,4 @@ UserInputService.InputBegan:Connect(function(input, gp)
     end
 end)
 
-switchTab("Visual Catalog")
+switchTab("Visuals & Game FX")
