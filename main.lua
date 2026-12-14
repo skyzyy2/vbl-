@@ -1,5 +1,6 @@
--- VBL Visual Catalog, Auto Corner, Auto Set & Hitbox (Luau)
--- Client-side visual skins/effects, animated UI background, court corner/set helper & ball hitbox expander
+-- VBL Visual Catalog, Auto Corner, Auto Set & Hitbox (Luau) - v2
+-- Mobile + PC support (Touch & Mouse), floating reopen button, improved ball detection,
+-- ShiftLock-style auto-face, client-side Avatar/Skins/Auras/Trails/BallFX & Hitbox Expander
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -45,13 +46,15 @@ local State = {
     KorbloxRightEnabled = false,
     KorbloxLeftEnabled = false,
     GhostBodyEnabled = false,
+    HaloEnabled = false,
+    JumpBurstEnabled = false,
 
-    SafeMode = true,
     AutoCornerEnabled = false,
     AutoSetEnabled = false,
-    AlignCharacter = false,
+    AutoFaceEnabled = true,   -- ShiftLock-style character yaw alignment
+    CameraFaceEnabled = false, -- Also nudge camera yaw toward target
     ShowCourtBounds = true,
-    CornerMode = "Corners", -- "Corners" | "Opposite" | "Field"
+    CornerMode = "Corners",   -- "Corners" | "Opposite" | "Field"
     BackRedirect = true,
     SpreadAngle = 35,
     FieldWidth = 60,
@@ -59,11 +62,10 @@ local State = {
     FieldCenter = Vector3.new(0, 0, 0),
 
     HitboxEnabled = false,
-    HitboxSize = 10,
+    HitboxSize = 12,
     HitboxTransparency = 0.65,
     ReachSphereEnabled = false,
     ReachRadius = 12,
-    BallIndicatorEnabled = true,
 
     ToggleKey = Enum.KeyCode.RightShift,
     CornerKey = Enum.KeyCode.G,
@@ -80,17 +82,19 @@ local ActiveVisuals = {
 
 local OriginalColors = {}
 local OriginalAvatarProps = {}
-local OriginalBallSizes = {}
+local OriginalBallProps = {}
 
 ---------------------------------------------------------------------
 -- Built-in Catalog Library
 ---------------------------------------------------------------------
 local CatalogItems = {
-    -- Avatar Cosmetics
+    -- Avatar Cosmetics (Client-side)
     { Id = "avatar_headless", Name = "Headless", Category = "Avatar", Rarity = "Mythic", Primary = Color3.fromRGB(210, 220, 255), Action = "Headless" },
     { Id = "avatar_korblox_r", Name = "Korblox (Right)", Category = "Avatar", Rarity = "Mythic", Primary = Color3.fromRGB(70, 95, 215), Action = "KorbloxRight" },
     { Id = "avatar_korblox_l", Name = "Korblox (Left)", Category = "Avatar", Rarity = "Mythic", Primary = Color3.fromRGB(95, 75, 225), Action = "KorbloxLeft" },
+    { Id = "avatar_halo", Name = "Neon Halo", Category = "Avatar", Rarity = "Mythic", Primary = Color3.fromRGB(255, 220, 80), Action = "Halo" },
     { Id = "avatar_ghost", Name = "Ghost ForceField", Category = "Avatar", Rarity = "Legendary", Primary = Color3.fromRGB(120, 240, 255), Action = "GhostBody" },
+    { Id = "avatar_jumpburst", Name = "Jump Spike Burst", Category = "Avatar", Rarity = "Secret", Primary = Color3.fromRGB(0, 245, 200), Action = "JumpBurst" },
 
     -- Skins
     { Id = "skin_cyber", Name = "Cyber Cyan", Category = "Skin", Rarity = "Mythic", Primary = Color3.fromRGB(0, 230, 255), Secondary = Color3.fromRGB(160, 250, 255) },
@@ -120,6 +124,78 @@ local CatalogItems = {
     { Id = "ball_cyber", Name = "Cyber Ball", Category = "BallFX", Rarity = "Legendary", Primary = Color3.fromRGB(0, 235, 255), Secondary = Color3.fromRGB(190, 255, 255) },
     { Id = "ball_phantom", Name = "Phantom Ball", Category = "BallFX", Rarity = "Epic", Primary = Color3.fromRGB(165, 75, 255), Secondary = Color3.fromRGB(235, 190, 255) },
 }
+
+---------------------------------------------------------------------
+-- Improved Ball Detection (Checks Part Name, Parent Model Name & Unanchored Spheres)
+---------------------------------------------------------------------
+local function isInsidePlayerCharacter(obj)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character and obj:IsDescendantOf(plr.Character) then
+            return true
+        end
+    end
+    return false
+end
+
+local function isBallModel(obj)
+    if not obj or not obj:IsA("Model") then return false end
+    if isInsidePlayerCharacter(obj) then return false end
+    local lower = string.lower(obj.Name)
+    return string.find(lower, "client_ball", 1, true) ~= nil
+        or string.find(lower, "ball", 1, true) ~= nil
+        or string.find(lower, "volley", 1, true) ~= nil
+end
+
+local function getBallRootFromModel(model)
+    return model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function isBallPart(obj)
+    if not obj or not obj:IsA("BasePart") then return false end
+    if string.sub(obj.Name, 1, 3) == "VBL" or obj.Name == "AutoCornerPreview" or obj.Name == "AutoSetPreview" then
+        return false
+    end
+    if isInsidePlayerCharacter(obj) then return false end
+
+    local n1 = string.lower(obj.Name)
+    local n2 = obj.Parent and string.lower(obj.Parent.Name) or ""
+    local n3 = (obj.Parent and obj.Parent.Parent) and string.lower(obj.Parent.Parent.Name) or ""
+
+    if string.find(n1, "client_ball", 1, true) or string.find(n2, "client_ball", 1, true) or string.find(n3, "client_ball", 1, true) then
+        return true
+    end
+    if string.find(n1, "ball", 1, true) or string.find(n2, "ball", 1, true) or string.find(n3, "ball", 1, true) then
+        return true
+    end
+    if string.find(n1, "volley", 1, true) or string.find(n2, "volley", 1, true) then
+        return true
+    end
+    if obj:IsA("Part") and obj.Shape == Enum.PartType.Ball and not obj.Anchored and obj.Size.Magnitude < 20 then
+        return true
+    end
+    return false
+end
+
+local function getAllBallParts()
+    local list = {}
+    local seen = {}
+    for _, child in ipairs(workspace:GetChildren()) do
+        if isBallModel(child) then
+            local root = getBallRootFromModel(child)
+            if root and not seen[root] then
+                seen[root] = true
+                table.insert(list, root)
+            end
+        end
+    end
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if isBallPart(obj) and not seen[obj] then
+            seen[obj] = true
+            table.insert(list, obj)
+        end
+    end
+    return list
+end
 
 ---------------------------------------------------------------------
 -- Visuals Engine (Client-side)
@@ -164,6 +240,8 @@ local function clearAllVisuals()
     State.KorbloxRightEnabled = false
     State.KorbloxLeftEnabled = false
     State.GhostBodyEnabled = false
+    State.HaloEnabled = false
+    State.JumpBurstEnabled = false
 end
 
 local function applySkin(item)
@@ -289,10 +367,8 @@ local function applyBallFX(item)
     clearCategory("BallFX")
     State.SelectedBallFX = item
 
-    for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("BasePart") and string.find(string.lower(obj.Name), "ball", 1, true) then
-            attachBallFXToPart(obj, item)
-        end
+    for _, ball in ipairs(getAllBallParts()) do
+        attachBallFXToPart(ball, item)
     end
 end
 
@@ -330,6 +406,32 @@ local function attachKorbloxStump(upperLeg)
     table.insert(ActiveVisuals.Avatar, stump)
 end
 
+local function attachHalo(head)
+    if not head or not head:IsA("BasePart") then return end
+    local halo = Instance.new("Part")
+    halo.Name = "VBLNeonHalo"
+    halo.Size = Vector3.new(1.7, 0.14, 1.7)
+    halo.Color = Color3.fromRGB(255, 225, 90)
+    halo.Material = Enum.Material.Neon
+    halo.CanCollide = false
+    halo.Massless = true
+    halo.CFrame = head.CFrame * CFrame.new(0, 1.15, 0)
+    halo.Parent = head
+
+    local mesh = Instance.new("SpecialMesh")
+    mesh.MeshType = Enum.MeshType.Cylinder
+    mesh.Scale = Vector3.new(0.2, 1, 1)
+    mesh.Parent = halo
+    halo.CFrame = head.CFrame * CFrame.new(0, 1.15, 0) * CFrame.Angles(0, 0, math.rad(90))
+
+    local weld = Instance.new("WeldConstraint")
+    weld.Part0 = head
+    weld.Part1 = halo
+    weld.Parent = halo
+
+    table.insert(ActiveVisuals.Avatar, halo)
+end
+
 local function applyAvatarCosmetics()
     clearCategory("Avatar")
     local character = LocalPlayer.Character
@@ -347,6 +449,11 @@ local function applyAvatarCosmetics()
                 end
             end
         end
+    end
+
+    if State.HaloEnabled then
+        local head = character:FindFirstChild("Head")
+        if head then attachHalo(head) end
     end
 
     local function hideKorbloxSide(side)
@@ -383,6 +490,44 @@ local function applyAvatarCosmetics()
     end
 end
 
+local function bindJumpBurst(character)
+    local hum = character:FindFirstChildOfClass("Humanoid")
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if not hum or not root then return end
+    hum.Jumping:Connect(function(isJumping)
+        if isJumping and State.JumpBurstEnabled and root and root.Parent then
+            local burst = Instance.new("ParticleEmitter")
+            burst.Color = ColorSequence.new(Color3.fromRGB(0, 245, 200), Color3.fromRGB(255, 255, 255))
+            burst.Lifetime = NumberRange.new(0.25, 0.45)
+            burst.Speed = NumberRange.new(10, 18)
+            burst.SpreadAngle = Vector2.new(180, 180)
+            burst.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.6), NumberSequenceKeypoint.new(1, 0) })
+            burst.LightEmission = 0.8
+            burst.Rate = 0
+            burst.Parent = root
+            burst:Emit(22)
+            task.delay(0.6, function()
+                if burst and burst.Parent then burst:Destroy() end
+            end)
+        end
+    end)
+end
+
+if LocalPlayer.Character then
+    bindJumpBurst(LocalPlayer.Character)
+end
+
+LocalPlayer.CharacterAdded:Connect(function(char)
+    task.wait(0.5)
+    bindJumpBurst(char)
+    if State.SelectedSkin then applySkin(State.SelectedSkin) end
+    if State.SelectedAura then applyAura(State.SelectedAura) end
+    if State.SelectedTrail then applyTrail(State.SelectedTrail) end
+    if State.HeadlessEnabled or State.KorbloxRightEnabled or State.KorbloxLeftEnabled or State.GhostBodyEnabled or State.HaloEnabled then
+        applyAvatarCosmetics()
+    end
+end)
+
 local function applyCatalogItem(item)
     if item.Category == "Skin" then
         applySkin(item)
@@ -401,6 +546,10 @@ local function applyCatalogItem(item)
             State.KorbloxLeftEnabled = not State.KorbloxLeftEnabled
         elseif item.Action == "GhostBody" then
             State.GhostBodyEnabled = not State.GhostBodyEnabled
+        elseif item.Action == "Halo" then
+            State.HaloEnabled = not State.HaloEnabled
+        elseif item.Action == "JumpBurst" then
+            State.JumpBurstEnabled = not State.JumpBurstEnabled
         end
         applyAvatarCosmetics()
     elseif item.Category == "GameFX" and item.Template then
@@ -414,63 +563,101 @@ local function applyCatalogItem(item)
     end
 end
 
-LocalPlayer.CharacterAdded:Connect(function()
-    task.wait(0.5)
-    if State.SelectedSkin then applySkin(State.SelectedSkin) end
-    if State.SelectedAura then applyAura(State.SelectedAura) end
-    if State.SelectedTrail then applyTrail(State.SelectedTrail) end
-    if State.HeadlessEnabled or State.KorbloxRightEnabled or State.KorbloxLeftEnabled or State.GhostBodyEnabled then
-        applyAvatarCosmetics()
-    end
-end)
+---------------------------------------------------------------------
+-- Ball Hitbox Expander (CLIENT_BALL Query/Touch Sphere + Continuous Refresh)
+---------------------------------------------------------------------
+local TrackedBallBoxes = {}
 
----------------------------------------------------------------------
--- Ball Hitbox Expander & Reach Sphere
----------------------------------------------------------------------
-local function isBallPart(obj)
-    return obj:IsA("BasePart") and string.find(string.lower(obj.Name), "ball", 1, true) ~= nil
+local function clearBallBoxes()
+    for ball, data in pairs(TrackedBallBoxes) do
+        if data.Conn then data.Conn:Disconnect() end
+        if data.Box and data.Box.Parent then data.Box:Destroy() end
+        TrackedBallBoxes[ball] = nil
+    end
+end
+
+local function attachHitboxToBall(ballPart)
+    if not ballPart or not ballPart.Parent or TrackedBallBoxes[ballPart] then return end
+    local parentTarget = (ballPart.Parent and ballPart.Parent:IsA("Model")) and ballPart.Parent or workspace
+
+    local box = Instance.new("Part")
+    box.Name = "VBLBallHitbox"
+    box.Shape = Enum.PartType.Ball
+    box.Size = Vector3.new(State.HitboxSize, State.HitboxSize, State.HitboxSize)
+    box.CFrame = ballPart.CFrame
+    box.Color = Color3.fromRGB(0, 225, 255)
+    box.Material = Enum.Material.ForceField
+    box.Transparency = State.HitboxTransparency
+    box.CanCollide = false
+    box.CanTouch = true
+    box.CanQuery = true
+    box.Anchored = false
+    box.Massless = true
+    box.Parent = parentTarget
+
+    local conn
+    conn = RunService.RenderStepped:Connect(function()
+        if not State.HitboxEnabled or not ballPart or not ballPart.Parent or not box or not box.Parent then
+            if box and box.Parent then box:Destroy() end
+            if conn then conn:Disconnect() end
+            TrackedBallBoxes[ballPart] = nil
+            return
+        end
+        box.Size = Vector3.new(State.HitboxSize, State.HitboxSize, State.HitboxSize)
+        box.Transparency = State.HitboxTransparency
+        box.CFrame = ballPart.CFrame
+    end)
+
+    TrackedBallBoxes[ballPart] = { Box = box, Conn = conn }
 end
 
 local function updateBallHitboxes()
-    for _, obj in ipairs(workspace:GetDescendants()) do
-        if isBallPart(obj) then
-            if State.HitboxEnabled then
-                if not OriginalBallSizes[obj] then
-                    OriginalBallSizes[obj] = {
-                        Size = obj.Size,
-                        Transparency = obj.Transparency,
-                        CanCollide = obj.CanCollide,
-                    }
-                end
-                obj.Size = Vector3.new(State.HitboxSize, State.HitboxSize, State.HitboxSize)
-                obj.Transparency = State.HitboxTransparency
-                obj.CanCollide = false
-            elseif OriginalBallSizes[obj] then
-                local orig = OriginalBallSizes[obj]
+    if State.HitboxEnabled then
+        for _, obj in ipairs(getAllBallParts()) do
+            attachHitboxToBall(obj)
+            if State.SelectedBallFX then
+                attachBallFXToPart(obj, State.SelectedBallFX)
+            end
+        end
+    else
+        clearBallBoxes()
+        for obj, orig in pairs(OriginalBallProps) do
+            if obj and obj.Parent then
                 obj.Size = orig.Size
                 obj.Transparency = orig.Transparency
                 obj.CanCollide = orig.CanCollide
-                OriginalBallSizes[obj] = nil
             end
+            OriginalBallProps[obj] = nil
         end
     end
 end
 
-workspace.DescendantAdded:Connect(function(obj)
-    if isBallPart(obj) then
-        task.defer(function()
-            if State.SelectedBallFX then
-                attachBallFXToPart(obj, State.SelectedBallFX)
+workspace.ChildAdded:Connect(function(child)
+    if isBallModel(child) then
+        task.wait(0.08)
+        local root = getBallRootFromModel(child)
+        if root then
+            if State.HitboxEnabled then attachHitboxToBall(root) end
+            if State.SelectedBallFX then attachBallFXToPart(root, State.SelectedBallFX) end
+        end
+    end
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(0.25)
+        if State.HitboxEnabled then
+            updateBallHitboxes()
+        elseif State.SelectedBallFX then
+            for _, ball in ipairs(getAllBallParts()) do
+                attachBallFXToPart(ball, State.SelectedBallFX)
             end
-            if State.HitboxEnabled then
-                updateBallHitboxes()
-            end
-        end)
+        end
     end
 end)
 
 ---------------------------------------------------------------------
--- Auto Corner, Auto Set & Court Logic
+-- Auto Corner, Auto Set & ShiftLock-Style Alignment
 ---------------------------------------------------------------------
 local function getCourtCorners()
     local c = State.FieldCenter
@@ -485,19 +672,27 @@ local function getCourtCorners()
 end
 
 local function detectCourtInWorkspace()
-    local keywords = { "court", "arena", "net", "field" }
+    local keywords = { "court", "arena", "net", "field", "floor" }
+    local bestPart, bestArea = nil, 0
     for _, obj in ipairs(workspace:GetDescendants()) do
         if obj:IsA("BasePart") then
             local lower = string.lower(obj.Name)
             for _, kw in ipairs(keywords) do
                 if string.find(lower, kw, 1, true) and obj.Size.X >= 20 and obj.Size.Z >= 20 then
-                    State.FieldCenter = obj.Position
-                    State.FieldWidth = math.clamp(math.floor(obj.Size.X), 20, 160)
-                    State.FieldLength = math.clamp(math.floor(obj.Size.Z), 20, 200)
-                    return true, obj.Name
+                    local area = obj.Size.X * obj.Size.Z
+                    if area > bestArea and area < 50000 then
+                        bestArea = area
+                        bestPart = obj
+                    end
                 end
             end
         end
+    end
+    if bestPart then
+        State.FieldCenter = bestPart.Position
+        State.FieldWidth = math.clamp(math.floor(bestPart.Size.X), 20, 160)
+        State.FieldLength = math.clamp(math.floor(bestPart.Size.Z), 20, 200)
+        return true, bestPart.Name
     end
     return false, nil
 end
@@ -593,11 +788,24 @@ local function updateCourtMarkers()
     end
 end
 
+local function applyShiftLockStyleFace(root, hum, dir)
+    if hum then hum.AutoRotate = false end
+    root.CFrame = CFrame.lookAt(root.Position, root.Position + Vector3.new(dir.X, 0, dir.Z))
+    if State.CameraFaceEnabled then
+        local cam = workspace.CurrentCamera
+        if cam then
+            local camPos = cam.CFrame.Position
+            cam.CFrame = CFrame.lookAt(camPos, camPos + Vector3.new(dir.X, -0.15, dir.Z))
+        end
+    end
+end
+
 RunService.RenderStepped:Connect(function()
     updateCourtMarkers()
 
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not root then return end
 
     -- Reach Sphere Visual
@@ -621,14 +829,17 @@ RunService.RenderStepped:Connect(function()
         reachPart = nil
     end
 
-    -- Auto Corner Preview
+    local alignedThisFrame = false
+
+    -- Auto Corner
     if State.AutoCornerEnabled then
         local cam = workspace.CurrentCamera
         local refLook = cam and cam.CFrame.LookVector or root.CFrame.LookVector
         local dir = computeRedirectDirection(root.Position, refLook)
 
-        if State.AlignCharacter and not State.SafeMode then
-            root.CFrame = CFrame.lookAt(root.Position, root.Position + dir)
+        if State.AutoFaceEnabled then
+            applyShiftLockStyleFace(root, hum, dir)
+            alignedThisFrame = true
         end
 
         if not previewPart or not previewPart.Parent then
@@ -651,14 +862,15 @@ RunService.RenderStepped:Connect(function()
         previewPart = nil
     end
 
-    -- Auto Set Preview (nearest teammate or court center/net)
+    -- Auto Set
     if State.AutoSetEnabled then
         local targetPos = findNearestTeammatePos(root.Position) or State.FieldCenter
         local flatDir = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
         local dir = (flatDir.Magnitude > 0.1) and flatDir.Unit or root.CFrame.LookVector
 
-        if State.AlignCharacter and not State.SafeMode and not State.AutoCornerEnabled then
-            root.CFrame = CFrame.lookAt(root.Position, root.Position + dir)
+        if State.AutoFaceEnabled and not alignedThisFrame then
+            applyShiftLockStyleFace(root, hum, dir)
+            alignedThisFrame = true
         end
 
         if not setPreviewPart or not setPreviewPart.Parent then
@@ -680,10 +892,14 @@ RunService.RenderStepped:Connect(function()
         setPreviewPart:Destroy()
         setPreviewPart = nil
     end
+
+    if not alignedThisFrame and hum and not hum.AutoRotate then
+        hum.AutoRotate = true
+    end
 end)
 
 ---------------------------------------------------------------------
--- UI Builder with Animated Background
+-- UI Builder (Touch + Mouse Dragging + Floating Reopen Button)
 ---------------------------------------------------------------------
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = UI_NAME
@@ -707,9 +923,56 @@ local function addStroke(inst, color, thickness, transparency)
     return s
 end
 
+local function makeDraggable(dragHandle, targetFrame)
+    local dragging, dragStart, startPos, dragInput
+    dragHandle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = targetFrame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+    dragHandle.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input == dragInput then
+            local delta = input.Position - dragStart
+            targetFrame.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+end
+
+-- Floating Reopen Button (Always stays on screen when menu is minimized!)
+local FloatingToggle = Instance.new("TextButton")
+FloatingToggle.Name = "VBLFloatingToggle"
+FloatingToggle.Size = UDim2.fromOffset(58, 58)
+FloatingToggle.Position = UDim2.new(0, 18, 0.5, -29)
+FloatingToggle.BackgroundColor3 = Color3.fromRGB(22, 28, 48)
+FloatingToggle.Font = Enum.Font.GothamBlack
+FloatingToggle.Text = "VBL"
+FloatingToggle.TextColor3 = Color3.fromRGB(0, 230, 255)
+FloatingToggle.TextSize = 15
+FloatingToggle.ZIndex = 10
+FloatingToggle.Parent = ScreenGui
+addCorner(FloatingToggle, 29)
+addStroke(FloatingToggle, Color3.fromRGB(80, 145, 255), 2, 0.15)
+makeDraggable(FloatingToggle, FloatingToggle)
+
+-- Main Window
 local MainFrame = Instance.new("Frame")
-MainFrame.Size = UDim2.fromOffset(640, 460)
-MainFrame.Position = UDim2.new(0.5, -320, 0.5, -230)
+MainFrame.Size = UDim2.fromOffset(620, 445)
+MainFrame.Position = UDim2.new(0.5, -310, 0.5, -222)
 MainFrame.BackgroundColor3 = Color3.fromRGB(13, 15, 24)
 MainFrame.BorderSizePixel = 0
 MainFrame.ClipsDescendants = true
@@ -726,7 +989,7 @@ BgGrad.Color = ColorSequence.new({
 BgGrad.Rotation = 135
 BgGrad.Parent = MainFrame
 
--- Animated Background Layer (drifting glowing orbs + rotating gradient)
+-- Animated Background Layer
 local BgLayer = Instance.new("Frame")
 BgLayer.Size = UDim2.fromScale(1, 1)
 BgLayer.BackgroundTransparency = 1
@@ -740,8 +1003,8 @@ local orbPalette = {
     Color3.fromRGB(0, 220, 255),
 }
 
-for i = 1, 16 do
-    local size = math.random(26, 95)
+for i = 1, 14 do
+    local size = math.random(26, 90)
     local orb = Instance.new("Frame")
     orb.Size = UDim2.fromOffset(size, size)
     orb.Position = UDim2.fromScale(math.random() * 0.95, math.random() * 0.95)
@@ -755,7 +1018,7 @@ for i = 1, 16 do
     table.insert(Orbs, {
         Frame = orb,
         SpeedX = (math.random() - 0.5) * 0.04,
-        SpeedY = -math.random(15, 40) * 0.001,
+        SpeedY = -math.random(15, 38) * 0.001,
         Phase = math.random() * math.pi * 2,
     })
 end
@@ -782,9 +1045,10 @@ TopBar.BorderSizePixel = 0
 TopBar.ZIndex = 2
 TopBar.Parent = MainFrame
 addCorner(TopBar, 14)
+makeDraggable(TopBar, MainFrame)
 
 local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -170, 1, 0)
+Title.Size = UDim2.new(1, -110, 1, 0)
 Title.Position = UDim2.fromOffset(18, 0)
 Title.BackgroundTransparency = 1
 Title.Font = Enum.Font.GothamBold
@@ -795,62 +1059,30 @@ Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.ZIndex = 2
 Title.Parent = TopBar
 
-local HintLbl = Instance.new("TextLabel")
-HintLbl.Size = UDim2.fromOffset(105, 24)
-HintLbl.Position = UDim2.new(1, -152, 0.5, -12)
-HintLbl.BackgroundColor3 = Color3.fromRGB(30, 35, 52)
-HintLbl.Font = Enum.Font.GothamSemibold
-HintLbl.Text = "RShift: Hide"
-HintLbl.TextColor3 = Color3.fromRGB(165, 180, 210)
-HintLbl.TextSize = 11
-HintLbl.ZIndex = 2
-HintLbl.Parent = TopBar
-addCorner(HintLbl, 6)
+local MinBtn = Instance.new("TextButton")
+MinBtn.Size = UDim2.fromOffset(32, 30)
+MinBtn.Position = UDim2.new(1, -42, 0.5, -15)
+MinBtn.BackgroundColor3 = Color3.fromRGB(38, 45, 66)
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.Text = "—"
+MinBtn.TextColor3 = Color3.fromRGB(220, 228, 245)
+MinBtn.TextSize = 16
+MinBtn.ZIndex = 2
+MinBtn.Parent = TopBar
+addCorner(MinBtn, 8)
 
-local CloseBtn = Instance.new("TextButton")
-CloseBtn.Size = UDim2.fromOffset(30, 30)
-CloseBtn.Position = UDim2.new(1, -40, 0.5, -15)
-CloseBtn.BackgroundColor3 = Color3.fromRGB(38, 43, 60)
-CloseBtn.Font = Enum.Font.GothamBold
-CloseBtn.Text = "×"
-CloseBtn.TextColor3 = Color3.fromRGB(220, 228, 245)
-CloseBtn.TextSize = 18
-CloseBtn.ZIndex = 2
-CloseBtn.Parent = TopBar
-addCorner(CloseBtn, 8)
-
-CloseBtn.MouseButton1Click:Connect(function()
-    MainFrame.Visible = false
-end)
-
-do
-    local dragging, dragStart, startPos
-    TopBar.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then
-            dragging = true
-            dragStart = input.Position
-            startPos = MainFrame.Position
-        end
-    end)
-    UserInputService.InputChanged:Connect(function(input)
-        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-            local delta = input.Position - dragStart
-            MainFrame.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + delta.X,
-                startPos.Y.Scale, startPos.Y.Offset + delta.Y
-            )
-        end
-    end)
-    UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then
-            dragging = false
-        end
-    end)
+local function toggleMenu()
+    MainFrame.Visible = not MainFrame.Visible
+    FloatingToggle.BackgroundColor3 = MainFrame.Visible and Color3.fromRGB(22, 28, 48) or Color3.fromRGB(55, 105, 240)
+    FloatingToggle.TextColor3 = MainFrame.Visible and Color3.fromRGB(0, 230, 255) or Color3.fromRGB(255, 255, 255)
 end
+
+MinBtn.MouseButton1Click:Connect(toggleMenu)
+FloatingToggle.MouseButton1Click:Connect(toggleMenu)
 
 -- Tabs
 local TabBar = Instance.new("Frame")
-TabBar.Size = UDim2.new(0, 152, 1, -66)
+TabBar.Size = UDim2.new(0, 148, 1, -66)
 TabBar.Position = UDim2.fromOffset(12, 58)
 TabBar.BackgroundColor3 = Color3.fromRGB(19, 22, 34)
 TabBar.BackgroundTransparency = 0.25
@@ -871,8 +1103,8 @@ TabPad.PaddingRight = UDim.new(0, 10)
 TabPad.Parent = TabBar
 
 local ContentHolder = Instance.new("Frame")
-ContentHolder.Size = UDim2.new(1, -186, 1, -66)
-ContentHolder.Position = UDim2.fromOffset(174, 58)
+ContentHolder.Size = UDim2.new(1, -180, 1, -66)
+ContentHolder.Position = UDim2.fromOffset(168, 58)
 ContentHolder.BackgroundTransparency = 1
 ContentHolder.ZIndex = 2
 ContentHolder.Parent = MainFrame
@@ -925,7 +1157,7 @@ local function createTab(name)
     return page
 end
 
--- Shared UI Row Builders
+-- Shared UI Row Builders (Touch + Mouse Sliders)
 local function addToggleRow(parentPage, labelText, initial, callback)
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, -8, 0, 44)
@@ -990,26 +1222,26 @@ local function addSliderRow(parentPage, labelText, minVal, maxVal, initialVal, c
     lbl.Position = UDim2.fromOffset(14, 6)
     lbl.BackgroundTransparency = 1
     lbl.Font = Enum.Font.GothamSemibold
-    lbl.Text = string.format("%s: %s", labelText, tostring(initialVal))
+    lbl.Text = string.format("%s: %d", labelText, initialVal)
     lbl.TextColor3 = Color3.fromRGB(230, 236, 250)
     lbl.TextSize = 12
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.Parent = row
 
     local track = Instance.new("Frame")
-    track.Size = UDim2.new(1, -28, 0, 8)
-    track.Position = UDim2.fromOffset(14, 34)
+    track.Size = UDim2.new(1, -28, 0, 12)
+    track.Position = UDim2.fromOffset(14, 32)
     track.BackgroundColor3 = Color3.fromRGB(38, 44, 62)
     track.BorderSizePixel = 0
     track.Parent = row
-    addCorner(track, 4)
+    addCorner(track, 6)
 
     local fill = Instance.new("Frame")
     fill.Size = UDim2.fromScale((initialVal - minVal) / (maxVal - minVal), 1)
     fill.BackgroundColor3 = Color3.fromRGB(65, 115, 255)
     fill.BorderSizePixel = 0
     fill.Parent = track
-    addCorner(fill, 4)
+    addCorner(fill, 6)
 
     local sliding = false
     local function updateFromX(x)
@@ -1021,18 +1253,18 @@ local function addSliderRow(parentPage, labelText, minVal, maxVal, initialVal, c
     end
 
     track.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             sliding = true
             updateFromX(input.Position.X)
         end
     end)
     UserInputService.InputChanged:Connect(function(input)
-        if sliding and input.UserInputType == Enum.UserInputType.MouseMovement then
+        if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
             updateFromX(input.Position.X)
         end
     end)
     UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             sliding = false
         end
     end)
@@ -1046,7 +1278,7 @@ local CatalogPage = createTab("Visual Catalog")
 local SearchBox = Instance.new("TextBox")
 SearchBox.Size = UDim2.new(1, -124, 0, 34)
 SearchBox.BackgroundColor3 = Color3.fromRGB(24, 28, 40)
-SearchBox.PlaceholderText = "Search Headless, Korblox, skins..."
+SearchBox.PlaceholderText = "Search Headless, Korblox, Halo..."
 SearchBox.PlaceholderColor3 = Color3.fromRGB(120, 130, 155)
 SearchBox.Text = ""
 SearchBox.TextColor3 = Color3.fromRGB(235, 240, 255)
@@ -1088,7 +1320,7 @@ GridHolder.BackgroundTransparency = 1
 GridHolder.Parent = CatalogPage
 
 local CatalogGrid = Instance.new("UIGridLayout")
-CatalogGrid.CellSize = UDim2.fromOffset(210, 108)
+CatalogGrid.CellSize = UDim2.fromOffset(204, 108)
 CatalogGrid.CellPadding = UDim2.fromOffset(10, 10)
 CatalogGrid.Parent = GridHolder
 
@@ -1107,7 +1339,7 @@ end
 local FilterButtons = {}
 local function createFilterPill(label, catKey)
     local pill = Instance.new("TextButton")
-    pill.Size = UDim2.fromOffset(58, 28)
+    pill.Size = UDim2.fromOffset(56, 28)
     pill.BackgroundColor3 = (catKey == "All") and Color3.fromRGB(65, 115, 255) or Color3.fromRGB(28, 32, 46)
     pill.Font = Enum.Font.GothamSemibold
     pill.Text = label
@@ -1229,27 +1461,27 @@ end
 SearchBox:GetPropertyChangedSignal("Text"):Connect(refreshCatalogVisibility)
 
 ---------------------------------------------------------------------
--- Page 2: Auto Corner & Auto Set
+-- Page 2: Corner & Set
 ---------------------------------------------------------------------
 local CornerPage = createTab("Corner & Set")
 local CornerLayout = Instance.new("UIListLayout")
 CornerLayout.Padding = UDim.new(0, 10)
 CornerLayout.Parent = CornerPage
 
-local setAutoCornerUI = addToggleRow(CornerPage, "Auto Corner Preview (Key: G)", State.AutoCornerEnabled, function(v)
+local setAutoCornerUI = addToggleRow(CornerPage, "Auto Corner (Key: G)", State.AutoCornerEnabled, function(v)
     State.AutoCornerEnabled = v
 end)
 
-local setAutoSetUI = addToggleRow(CornerPage, "Auto Set Teammate Aim (Key: F)", State.AutoSetEnabled, function(v)
+local setAutoSetUI = addToggleRow(CornerPage, "Auto Set Teammate (Key: F)", State.AutoSetEnabled, function(v)
     State.AutoSetEnabled = v
 end)
 
-addToggleRow(CornerPage, "Safe Mode (Visuals Only, No CFrame)", State.SafeMode, function(v)
-    State.SafeMode = v
+addToggleRow(CornerPage, "Auto-Face Target (ShiftLock Style)", State.AutoFaceEnabled, function(v)
+    State.AutoFaceEnabled = v
 end)
 
-addToggleRow(CornerPage, "Auto-Align Character", State.AlignCharacter, function(v)
-    State.AlignCharacter = v
+addToggleRow(CornerPage, "Also Aim Camera", State.CameraFaceEnabled, function(v)
+    State.CameraFaceEnabled = v
 end)
 
 addToggleRow(CornerPage, "Show 4 Corner Markers", State.ShowCourtBounds, function(v)
@@ -1362,7 +1594,7 @@ addSliderRow(CornerPage, "Field Spread Angle", 10, 80, State.SpreadAngle, functi
 end)
 
 ---------------------------------------------------------------------
--- Page 3: Hitbox & Reach
+-- Page 3: Hitbox & Ball
 ---------------------------------------------------------------------
 local HitboxPage = createTab("Hitbox & Ball")
 local HitboxLayout = Instance.new("UIListLayout")
@@ -1374,7 +1606,7 @@ addToggleRow(HitboxPage, "Ball Hitbox Expander", State.HitboxEnabled, function(v
     updateBallHitboxes()
 end)
 
-addSliderRow(HitboxPage, "Ball Hitbox Size", 4, 28, State.HitboxSize, function(v)
+addSliderRow(HitboxPage, "Ball Hitbox Size", 4, 30, State.HitboxSize, function(v)
     State.HitboxSize = v
     if State.HitboxEnabled then updateBallHitboxes() end
 end)
@@ -1398,7 +1630,7 @@ end)
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == State.ToggleKey then
-        MainFrame.Visible = not MainFrame.Visible
+        toggleMenu()
     elseif input.KeyCode == State.CornerKey then
         State.AutoCornerEnabled = not State.AutoCornerEnabled
         setAutoCornerUI(State.AutoCornerEnabled)
