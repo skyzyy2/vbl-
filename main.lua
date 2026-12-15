@@ -1,7 +1,6 @@
--- VBL HUB v6 (Luau) - Delta Mobile & PC Complete Edition
--- Features: Auto Receive (Auto Move to Landing), Auto Jump (Spike Timing), Ball Trajectory Arc ESP + Landing Ring,
--- Smart Enemy Auto-Corner (Free Camera), Auto Set, WalkSpeed & JumpPower, Low-Lag CLIENT_BALL Hitbox,
--- VBL ReplicatedStorage Balls & ScoreEffects Visual Catalog + Splash Intro & Open/Close Tweens
+-- VBL HUB v7 (Luau) - Aurora Glass Esports UI (Mobile & PC)
+-- Premium Aurora Glass UI: animated gradient border, pill toggle switches, knob sliders, rarity badges,
+-- splash intro & open/close tweens + Auto Receive, Auto Jump, Arc ESP, Smart Enemy Corner & VBL Balls/ScoreFX
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -25,9 +24,9 @@ local function getGuiParent()
     return PlayerGui
 end
 
-local UI_NAME = "VBLHubV6"
+local UI_NAME = "VBLHubV7"
 local guiParent = getGuiParent()
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", UI_NAME }) do
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", UI_NAME }) do
     if guiParent:FindFirstChild(oldName) then
         guiParent[oldName]:Destroy()
     end
@@ -737,7 +736,7 @@ local function refreshCourtMarkers(originPos)
 end
 
 ---------------------------------------------------------------------
--- UI Builder (Obsidian Emerald 4-Tab Layout + Intro & Open/Close Tweens)
+-- UI Builder (v7 Aurora Glass Esports UI + Pill Toggles + Knob Sliders)
 ---------------------------------------------------------------------
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = UI_NAME; ScreenGui.ResetOnSpawn = false
@@ -748,8 +747,12 @@ local function addCorner(inst, radius)
 end
 local function addStroke(inst, color, thickness, transparency)
     local s = Instance.new("UIStroke")
-    s.Color = color or Color3.fromRGB(0, 235, 165); s.Thickness = thickness or 1; s.Transparency = transparency or 0.45
+    s.Color = color or Color3.fromRGB(0, 235, 190); s.Thickness = thickness or 1; s.Transparency = transparency or 0.45
     s.Parent = inst; return s
+end
+local function addGradient(inst, c1, c2, rot)
+    local g = Instance.new("UIGradient")
+    g.Color = ColorSequence.new(c1, c2); g.Rotation = rot or 0; g.Parent = inst; return g
 end
 local function makeDraggable(dragHandle, targetFrame)
     local dragging, dragStart, startPos, dragInput
@@ -770,100 +773,172 @@ local function makeDraggable(dragHandle, targetFrame)
     end)
 end
 
+-- Floating Aurora Orb Button (Always stays on screen when minimized)
 local FloatingToggle = Instance.new("TextButton")
-FloatingToggle.Name = "VBLFloatingToggle"; FloatingToggle.Size = UDim2.fromOffset(56, 56)
-FloatingToggle.Position = UDim2.new(0, 14, 0.5, -28); FloatingToggle.BackgroundColor3 = Color3.fromRGB(12, 16, 22)
+FloatingToggle.Name = "VBLFloatingToggle"; FloatingToggle.Size = UDim2.fromOffset(58, 58)
+FloatingToggle.Position = UDim2.new(0, 16, 0.5, -29); FloatingToggle.BackgroundColor3 = Color3.fromRGB(11, 15, 25)
 FloatingToggle.Font = Enum.Font.GothamBlack; FloatingToggle.Text = "VBL"
-FloatingToggle.TextColor3 = Color3.fromRGB(0, 235, 165); FloatingToggle.TextSize = 14
+FloatingToggle.TextColor3 = Color3.fromRGB(235, 255, 250); FloatingToggle.TextSize = 14
 FloatingToggle.ZIndex = 10; FloatingToggle.Parent = ScreenGui
-addCorner(FloatingToggle, 28); addStroke(FloatingToggle, Color3.fromRGB(0, 235, 165), 2, 0.15)
+addCorner(FloatingToggle, 29)
+local floatStroke = addStroke(FloatingToggle, Color3.fromRGB(255, 255, 255), 2.2, 0.05)
+local floatGrad = addGradient(floatStroke, Color3.fromRGB(0, 240, 195), Color3.fromRGB(130, 85, 255), 45)
 makeDraggable(FloatingToggle, FloatingToggle)
 
+-- Main Window (Aurora Glass)
 local MainFrame = Instance.new("Frame")
-MainFrame.Size = UDim2.fromOffset(560, 420); MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
-MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0); MainFrame.BackgroundColor3 = Color3.fromRGB(11, 14, 20)
+MainFrame.Size = UDim2.fromOffset(585, 435); MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0); MainFrame.BackgroundColor3 = Color3.fromRGB(10, 13, 22)
 MainFrame.BorderSizePixel = 0; MainFrame.ClipsDescendants = true; MainFrame.Visible = false; MainFrame.Parent = ScreenGui
-addCorner(MainFrame, 16); addStroke(MainFrame, Color3.fromRGB(0, 235, 165), 1.5, 0.35)
+addCorner(MainFrame, 18)
+
+local mainStroke = addStroke(MainFrame, Color3.fromRGB(255, 255, 255), 1.8, 0.15)
+local mainBorderGrad = addGradient(mainStroke, Color3.fromRGB(0, 240, 195), Color3.fromRGB(130, 85, 255), 120)
+
+local mainBgGrad = Instance.new("UIGradient")
+mainBgGrad.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(14, 20, 34)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(9, 12, 20)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(18, 14, 34)),
+})
+mainBgGrad.Rotation = 135; mainBgGrad.Parent = MainFrame
 
 local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-local BaseScale = (vp.X < 750) and 0.8 or 1
+local BaseScale = (vp.X < 750) and 0.78 or 1
 local MainScale = Instance.new("UIScale"); MainScale.Scale = 0.05; MainScale.Parent = MainFrame
 
-local AccentStripe = Instance.new("Frame")
-AccentStripe.Size = UDim2.new(1, 0, 0, 3); AccentStripe.BackgroundColor3 = Color3.fromRGB(0, 235, 165)
-AccentStripe.BorderSizePixel = 0; AccentStripe.ZIndex = 3; AccentStripe.Parent = MainFrame
+-- Soft Aurora Glow Top Bar Accent
+local TopGlow = Instance.new("Frame")
+TopGlow.Size = UDim2.new(1, 0, 0, 3); TopGlow.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+TopGlow.BorderSizePixel = 0; TopGlow.ZIndex = 3; TopGlow.Parent = MainFrame
+addGradient(TopGlow, Color3.fromRGB(0, 240, 195), Color3.fromRGB(135, 85, 255), 0)
 
+-- Hero Header
 local TopBar = Instance.new("Frame")
-TopBar.Size = UDim2.new(1, 0, 0, 44); TopBar.Position = UDim2.fromOffset(0, 3)
-TopBar.BackgroundColor3 = Color3.fromRGB(15, 20, 28); TopBar.BorderSizePixel = 0; TopBar.ZIndex = 2; TopBar.Parent = MainFrame
+TopBar.Size = UDim2.new(1, 0, 0, 56); TopBar.Position = UDim2.fromOffset(0, 3)
+TopBar.BackgroundColor3 = Color3.fromRGB(14, 19, 31); TopBar.BackgroundTransparency = 0.15
+TopBar.BorderSizePixel = 0; TopBar.ZIndex = 2; TopBar.Parent = MainFrame
 makeDraggable(TopBar, MainFrame)
 
+local LogoBadge = Instance.new("Frame")
+LogoBadge.Size = UDim2.fromOffset(34, 34); LogoBadge.Position = UDim2.fromOffset(14, 11)
+LogoBadge.BackgroundColor3 = Color3.fromRGB(255, 255, 255); LogoBadge.BorderSizePixel = 0
+LogoBadge.ZIndex = 3; LogoBadge.Parent = TopBar
+addCorner(LogoBadge, 10)
+addGradient(LogoBadge, Color3.fromRGB(0, 235, 185), Color3.fromRGB(85, 115, 255), 135)
+
+local LogoText = Instance.new("TextLabel")
+LogoText.Size = UDim2.fromScale(1, 1); LogoText.BackgroundTransparency = 1
+LogoText.Font = Enum.Font.GothamBlack; LogoText.Text = "V"
+LogoText.TextColor3 = Color3.fromRGB(9, 13, 22); LogoText.TextSize = 18; LogoText.ZIndex = 4; LogoText.Parent = LogoBadge
+
 local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -100, 1, 0); Title.Position = UDim2.fromOffset(16, 0)
+Title.Size = UDim2.fromOffset(220, 20); Title.Position = UDim2.fromOffset(58, 10)
 Title.BackgroundTransparency = 1; Title.Font = Enum.Font.GothamBlack
-Title.Text = "VBL HUB v6  •  AUTO PLAY, ARC ESP & SKINS"
-Title.TextColor3 = Color3.fromRGB(235, 250, 245); Title.TextSize = 13
-Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZIndex = 2; Title.Parent = TopBar
+Title.Text = "VBL HUB"; Title.TextColor3 = Color3.fromRGB(242, 248, 255)
+Title.TextSize = 16; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZIndex = 3; Title.Parent = TopBar
+
+local SubTitle = Instance.new("TextLabel")
+SubTitle.Size = UDim2.fromOffset(260, 14); SubTitle.Position = UDim2.fromOffset(58, 31)
+SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamSemibold
+SubTitle.Text = "VOLLEYBALL LEGENDS  •  AURORA v7"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
+SubTitle.TextSize = 10; SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.ZIndex = 3; SubTitle.Parent = TopBar
+
+local StatusPill = Instance.new("Frame")
+StatusPill.Size = UDim2.fromOffset(82, 24); StatusPill.Position = UDim2.new(1, -134, 0.5, -12)
+StatusPill.BackgroundColor3 = Color3.fromRGB(16, 36, 36); StatusPill.BorderSizePixel = 0
+StatusPill.ZIndex = 3; StatusPill.Parent = TopBar
+addCorner(StatusPill, 12); addStroke(StatusPill, Color3.fromRGB(0, 235, 175), 1, 0.45)
+
+local StatusTxt = Instance.new("TextLabel")
+StatusTxt.Size = UDim2.fromScale(1, 1); StatusTxt.BackgroundTransparency = 1
+StatusTxt.Font = Enum.Font.GothamBold; StatusTxt.Text = "● ACTIVE"
+StatusTxt.TextColor3 = Color3.fromRGB(0, 240, 185); StatusTxt.TextSize = 10; StatusTxt.ZIndex = 4; StatusTxt.Parent = StatusPill
 
 local MinBtn = Instance.new("TextButton")
-MinBtn.Size = UDim2.fromOffset(32, 28); MinBtn.Position = UDim2.new(1, -40, 0.5, -14)
-MinBtn.BackgroundColor3 = Color3.fromRGB(26, 34, 46); MinBtn.Font = Enum.Font.GothamBold
-MinBtn.Text = "—"; MinBtn.TextColor3 = Color3.fromRGB(0, 235, 165); MinBtn.TextSize = 15
-MinBtn.ZIndex = 2; MinBtn.Parent = TopBar; addCorner(MinBtn, 8)
+MinBtn.Size = UDim2.fromOffset(32, 32); MinBtn.Position = UDim2.new(1, -44, 0.5, -16)
+MinBtn.BackgroundColor3 = Color3.fromRGB(24, 31, 48); MinBtn.Font = Enum.Font.GothamBold
+MinBtn.Text = "—"; MinBtn.TextColor3 = Color3.fromRGB(215, 230, 250); MinBtn.TextSize = 15
+MinBtn.ZIndex = 3; MinBtn.Parent = TopBar
+addCorner(MinBtn, 9); addStroke(MinBtn, Color3.fromRGB(65, 85, 125), 1, 0.45)
 
+-- Segmented Pill Navigation Bar
 local NavBar = Instance.new("Frame")
-NavBar.Size = UDim2.new(1, -24, 0, 34); NavBar.Position = UDim2.fromOffset(12, 52)
-NavBar.BackgroundColor3 = Color3.fromRGB(16, 22, 30); NavBar.BorderSizePixel = 0; NavBar.ZIndex = 2; NavBar.Parent = MainFrame
-addCorner(NavBar, 9); addStroke(NavBar, Color3.fromRGB(35, 50, 62), 1, 0.4)
+NavBar.Size = UDim2.new(1, -28, 0, 38); NavBar.Position = UDim2.fromOffset(14, 65)
+NavBar.BackgroundColor3 = Color3.fromRGB(15, 20, 33); NavBar.BorderSizePixel = 0; NavBar.ZIndex = 2; NavBar.Parent = MainFrame
+addCorner(NavBar, 11); addStroke(NavBar, Color3.fromRGB(48, 64, 98), 1, 0.45)
 
 local NavLayout = Instance.new("UIListLayout")
-NavLayout.FillDirection = Enum.FillDirection.Horizontal; NavLayout.Padding = UDim.new(0, 5)
+NavLayout.FillDirection = Enum.FillDirection.Horizontal; NavLayout.Padding = UDim.new(0, 6)
 NavLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center; NavLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 NavLayout.Parent = NavBar
 
 local ContentHolder = Instance.new("Frame")
-ContentHolder.Size = UDim2.new(1, -24, 1, -100); ContentHolder.Position = UDim2.fromOffset(12, 92)
+ContentHolder.Size = UDim2.new(1, -28, 1, -118); ContentHolder.Position = UDim2.fromOffset(14, 110)
 ContentHolder.BackgroundTransparency = 1; ContentHolder.ZIndex = 2; ContentHolder.Parent = MainFrame
+
+-- Lightweight Animated Aurora Border Rotation (20 FPS)
+task.spawn(function()
+    while ScreenGui and ScreenGui.Parent do
+        task.wait(0.05)
+        local rot = (os.clock() * 42) % 360
+        floatGrad.Rotation = rot
+        if MainFrame.Visible then mainBorderGrad.Rotation = rot end
+    end
+end)
 
 local isMenuOpen = false
 local function setMenuVisible(show)
     isMenuOpen = show
     if show then
         MainFrame.Visible = true
-        MainScale.Scale = BaseScale * 0.78
+        MainScale.Scale = BaseScale * 0.82
         TweenService:Create(MainScale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = BaseScale }):Play()
-        FloatingToggle.BackgroundColor3 = Color3.fromRGB(12, 16, 22); FloatingToggle.TextColor3 = Color3.fromRGB(0, 235, 165)
+        TweenService:Create(FloatingToggle, TweenInfo.new(0.2), { BackgroundColor3 = Color3.fromRGB(11, 15, 25) }):Play()
     else
-        local tw = TweenService:Create(MainScale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = BaseScale * 0.78 })
+        local tw = TweenService:Create(MainScale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = BaseScale * 0.82 })
         tw:Play()
         tw.Completed:Connect(function() if not isMenuOpen then MainFrame.Visible = false end end)
-        FloatingToggle.BackgroundColor3 = Color3.fromRGB(0, 195, 135); FloatingToggle.TextColor3 = Color3.fromRGB(10, 14, 18)
+        TweenService:Create(FloatingToggle, TweenInfo.new(0.2), { BackgroundColor3 = Color3.fromRGB(22, 34, 58) }):Play()
     end
 end
 
 MinBtn.MouseButton1Click:Connect(function() setMenuVisible(false) end)
 FloatingToggle.MouseButton1Click:Connect(function() setMenuVisible(not isMenuOpen) end)
 
--- Splash Intro Animation
+-- Premium Splash Intro Animation
 task.spawn(function()
     local splash = Instance.new("Frame")
-    splash.Size = UDim2.fromOffset(250, 70); splash.AnchorPoint = Vector2.new(0.5, 0.5)
-    splash.Position = UDim2.new(0.5, 0, 0.5, 0); splash.BackgroundColor3 = Color3.fromRGB(11, 15, 22)
+    splash.Size = UDim2.fromOffset(290, 86); splash.AnchorPoint = Vector2.new(0.5, 0.5)
+    splash.Position = UDim2.new(0.5, 0, 0.5, 0); splash.BackgroundColor3 = Color3.fromRGB(10, 14, 24)
     splash.BackgroundTransparency = 1; splash.ZIndex = 20; splash.Parent = ScreenGui
-    addCorner(splash, 14); addStroke(splash, Color3.fromRGB(0, 235, 165), 2, 0.2)
-    local sScale = Instance.new("UIScale"); sScale.Scale = 0.65; sScale.Parent = splash
-    local sText = Instance.new("TextLabel")
-    sText.Size = UDim2.fromScale(1, 1); sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
-    sText.Text = "VBL HUB v6"; sText.TextColor3 = Color3.fromRGB(0, 235, 165)
-    sText.TextSize = 24; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
+    addCorner(splash, 16)
+    local spStroke = addStroke(splash, Color3.fromRGB(255, 255, 255), 2, 0.1)
+    addGradient(spStroke, Color3.fromRGB(0, 240, 195), Color3.fromRGB(130, 85, 255), 35)
+    local sScale = Instance.new("UIScale"); sScale.Scale = 0.68; sScale.Parent = splash
 
-    TweenService:Create(splash, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.05 }):Play()
-    TweenService:Create(sText, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { TextTransparency = 0 }):Play()
-    TweenService:Create(sScale, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
-    task.wait(0.75)
-    local outTw = TweenService:Create(splash, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { BackgroundTransparency = 1 })
+    local sText = Instance.new("TextLabel")
+    sText.Size = UDim2.new(1, 0, 0, 34); sText.Position = UDim2.fromOffset(0, 16)
+    sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
+    sText.Text = "VBL HUB"; sText.TextColor3 = Color3.fromRGB(242, 250, 255)
+    sText.TextSize = 26; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
+
+    local sSub = Instance.new("TextLabel")
+    sSub.Size = UDim2.new(1, 0, 0, 18); sSub.Position = UDim2.fromOffset(0, 52)
+    sSub.BackgroundTransparency = 1; sSub.Font = Enum.Font.GothamBold
+    sSub.Text = "AURORA GLASS  •  v7"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
+    sSub.TextSize = 11; sSub.TextTransparency = 1; sSub.ZIndex = 21; sSub.Parent = splash
+
+    TweenService:Create(splash, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.04 }):Play()
+    TweenService:Create(sText, TweenInfo.new(0.3), { TextTransparency = 0 }):Play()
+    TweenService:Create(sSub, TweenInfo.new(0.35), { TextTransparency = 0 }):Play()
+    TweenService:Create(sScale, TweenInfo.new(0.38, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+    task.wait(0.85)
+
+    local outTw = TweenService:Create(splash, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { BackgroundTransparency = 1 })
     TweenService:Create(sText, TweenInfo.new(0.2), { TextTransparency = 1 }):Play()
-    TweenService:Create(sScale, TweenInfo.new(0.2), { Scale = 1.15 }):Play()
+    TweenService:Create(sSub, TweenInfo.new(0.2), { TextTransparency = 1 }):Play()
+    TweenService:Create(sScale, TweenInfo.new(0.22), { Scale = 1.12 }):Play()
     outTw:Play(); outTw.Completed:Wait(); splash:Destroy()
     setMenuVisible(true)
 end)
@@ -873,21 +948,23 @@ local function switchTab(name)
     for pageName, frame in pairs(Pages) do frame.Visible = (pageName == name) end
     for btnName, btn in pairs(TabButtons) do
         local active = (btnName == name)
-        TweenService:Create(btn, TweenInfo.new(0.15), {
-            BackgroundColor3 = active and Color3.fromRGB(0, 200, 140) or Color3.fromRGB(22, 30, 40),
-            TextColor3 = active and Color3.fromRGB(10, 14, 18) or Color3.fromRGB(175, 195, 205),
+        TweenService:Create(btn, TweenInfo.new(0.18, Enum.EasingStyle.Quad), {
+            BackgroundColor3 = active and Color3.fromRGB(0, 215, 175) or Color3.fromRGB(22, 29, 46),
+            TextColor3 = active and Color3.fromRGB(9, 13, 22) or Color3.fromRGB(165, 185, 215),
         }):Play()
     end
 end
 
-local function createTab(name)
+local function createTab(name, icon)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0.238, 0, 0, 26); btn.BackgroundColor3 = Color3.fromRGB(22, 30, 40)
-    btn.Font = Enum.Font.GothamBold; btn.Text = name; btn.TextColor3 = Color3.fromRGB(175, 195, 205)
-    btn.TextSize = 11; btn.ZIndex = 2; btn.Parent = NavBar; addCorner(btn, 7)
+    btn.Size = UDim2.new(0.238, 0, 0, 28); btn.BackgroundColor3 = Color3.fromRGB(22, 29, 46)
+    btn.Font = Enum.Font.GothamBold; btn.Text = (icon and (icon .. " ") or "") .. name
+    btn.TextColor3 = Color3.fromRGB(165, 185, 215); btn.TextSize = 11; btn.ZIndex = 2; btn.Parent = NavBar
+    addCorner(btn, 8)
 
     local page = Instance.new("ScrollingFrame")
-    page.Size = UDim2.fromScale(1, 1); page.BackgroundTransparency = 1; page.ScrollBarThickness = 4
+    page.Size = UDim2.fromScale(1, 1); page.BackgroundTransparency = 1; page.ScrollBarThickness = 3
+    page.ScrollBarImageColor3 = Color3.fromRGB(0, 225, 180)
     page.CanvasSize = UDim2.new(0, 0, 0, 0); page.AutomaticCanvasSize = Enum.AutomaticSize.Y
     page.Visible = false; page.ZIndex = 2; page.Parent = ContentHolder
 
@@ -896,58 +973,84 @@ local function createTab(name)
     return page
 end
 
+-- Real Animated Pill Toggle Switch (Sliding Knob)
 local function addToggleRow(parentPage, labelText, initial, callback)
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, -8, 0, 38); row.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
-    row.BorderSizePixel = 0; row.Parent = parentPage
-    addCorner(row, 9); addStroke(row, Color3.fromRGB(35, 52, 62), 1, 0.45)
+    row.Size = UDim2.new(1, -6, 0, 42); row.BackgroundColor3 = Color3.fromRGB(16, 22, 36)
+    row.BackgroundTransparency = 0.1; row.BorderSizePixel = 0; row.Parent = parentPage
+    addCorner(row, 11); addStroke(row, Color3.fromRGB(42, 58, 90), 1, 0.45)
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -88, 1, 0); lbl.Position = UDim2.fromOffset(12, 0)
+    lbl.Size = UDim2.new(1, -80, 1, 0); lbl.Position = UDim2.fromOffset(14, 0)
     lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.GothamSemibold; lbl.Text = labelText
-    lbl.TextColor3 = Color3.fromRGB(230, 245, 242); lbl.TextSize = 12; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
+    lbl.TextColor3 = Color3.fromRGB(232, 242, 255); lbl.TextSize = 12; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
 
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.fromOffset(64, 24); btn.Position = UDim2.new(1, -74, 0.5, -12)
-    btn.Font = Enum.Font.GothamBold; btn.TextSize = 11; btn.Parent = row; addCorner(btn, 7)
+    local pillBtn = Instance.new("TextButton")
+    pillBtn.Size = UDim2.fromOffset(46, 24); pillBtn.Position = UDim2.new(1, -58, 0.5, -12)
+    pillBtn.Text = ""; pillBtn.AutoButtonColor = false; pillBtn.BorderSizePixel = 0; pillBtn.Parent = row
+    addCorner(pillBtn, 12)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.fromOffset(18, 18); knob.BackgroundColor3 = Color3.fromRGB(245, 250, 255)
+    knob.BorderSizePixel = 0; knob.Parent = pillBtn; addCorner(knob, 9)
 
     local value = initial
-    local function refresh()
-        btn.Text = value and "ON" or "OFF"
-        btn.BackgroundColor3 = value and Color3.fromRGB(0, 210, 145) or Color3.fromRGB(45, 56, 68)
-        btn.TextColor3 = value and Color3.fromRGB(10, 14, 18) or Color3.fromRGB(210, 225, 230)
+    local function refresh(instant)
+        local targetBg = value and Color3.fromRGB(0, 220, 175) or Color3.fromRGB(42, 52, 74)
+        local targetPos = value and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
+        if instant then
+            pillBtn.BackgroundColor3 = targetBg; knob.Position = targetPos
+        else
+            TweenService:Create(pillBtn, TweenInfo.new(0.18, Enum.EasingStyle.Quad), { BackgroundColor3 = targetBg }):Play()
+            TweenService:Create(knob, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Position = targetPos }):Play()
+        end
     end
-    refresh()
-    btn.MouseButton1Click:Connect(function() value = not value; refresh(); callback(value) end)
-    return function(newVal) value = newVal; refresh() end
+    refresh(true)
+    pillBtn.MouseButton1Click:Connect(function() value = not value; refresh(false); callback(value) end)
+    return function(newVal) value = newVal; refresh(false) end
 end
 
+-- Pro Slider with Value Badge & Glowing Thumb Knob
 local function addSliderRow(parentPage, labelText, minVal, maxVal, initialVal, callback)
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, -8, 0, 48); row.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
-    row.BorderSizePixel = 0; row.Parent = parentPage
-    addCorner(row, 9); addStroke(row, Color3.fromRGB(35, 52, 62), 1, 0.45)
+    row.Size = UDim2.new(1, -6, 0, 54); row.BackgroundColor3 = Color3.fromRGB(16, 22, 36)
+    row.BackgroundTransparency = 0.1; row.BorderSizePixel = 0; row.Parent = parentPage
+    addCorner(row, 11); addStroke(row, Color3.fromRGB(42, 58, 90), 1, 0.45)
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -24, 0, 18); lbl.Position = UDim2.fromOffset(12, 4)
-    lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.GothamSemibold
-    lbl.Text = string.format("%s: %d", labelText, initialVal)
-    lbl.TextColor3 = Color3.fromRGB(230, 245, 242); lbl.TextSize = 12; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
+    lbl.Size = UDim2.new(1, -76, 0, 20); lbl.Position = UDim2.fromOffset(14, 6)
+    lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.GothamSemibold; lbl.Text = labelText
+    lbl.TextColor3 = Color3.fromRGB(232, 242, 255); lbl.TextSize = 12; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
+
+    local valPill = Instance.new("TextLabel")
+    valPill.Size = UDim2.fromOffset(44, 20); valPill.Position = UDim2.new(1, -56, 0, 6)
+    valPill.BackgroundColor3 = Color3.fromRGB(24, 34, 54); valPill.Font = Enum.Font.GothamBold
+    valPill.Text = tostring(initialVal); valPill.TextColor3 = Color3.fromRGB(0, 235, 190); valPill.TextSize = 11
+    valPill.Parent = row; addCorner(valPill, 6)
 
     local track = Instance.new("Frame")
-    track.Size = UDim2.new(1, -24, 0, 12); track.Position = UDim2.fromOffset(12, 27)
-    track.BackgroundColor3 = Color3.fromRGB(28, 38, 48); track.BorderSizePixel = 0; track.Parent = row; addCorner(track, 6)
+    track.Size = UDim2.new(1, -28, 0, 8); track.Position = UDim2.fromOffset(14, 35)
+    track.BackgroundColor3 = Color3.fromRGB(30, 40, 62); track.BorderSizePixel = 0; track.Parent = row; addCorner(track, 4)
 
+    local initRel = (initialVal - minVal) / (maxVal - minVal)
     local fill = Instance.new("Frame")
-    fill.Size = UDim2.fromScale((initialVal - minVal) / (maxVal - minVal), 1)
-    fill.BackgroundColor3 = Color3.fromRGB(0, 215, 150); fill.BorderSizePixel = 0; fill.Parent = track; addCorner(fill, 6)
+    fill.Size = UDim2.fromScale(initRel, 1); fill.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    fill.BorderSizePixel = 0; fill.Parent = track; addCorner(fill, 4)
+    addGradient(fill, Color3.fromRGB(0, 235, 185), Color3.fromRGB(95, 125, 255), 0)
+
+    local thumb = Instance.new("Frame")
+    thumb.Size = UDim2.fromOffset(16, 16); thumb.AnchorPoint = Vector2.new(0.5, 0.5)
+    thumb.Position = UDim2.new(initRel, 0, 0.5, 0); thumb.BackgroundColor3 = Color3.fromRGB(245, 252, 255)
+    thumb.BorderSizePixel = 0; thumb.ZIndex = 3; thumb.Parent = track
+    addCorner(thumb, 8); addStroke(thumb, Color3.fromRGB(0, 235, 185), 2, 0.1)
 
     local sliding = false
     local function updateFromX(x)
         local rel = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
         local val = math.floor(minVal + (maxVal - minVal) * rel + 0.5)
         fill.Size = UDim2.fromScale(rel, 1)
-        lbl.Text = string.format("%s: %d", labelText, val)
+        thumb.Position = UDim2.new(rel, 0, 0.5, 0)
+        valPill.Text = tostring(val)
         callback(val)
     end
     track.InputBegan:Connect(function(input)
@@ -968,7 +1071,7 @@ end
 ---------------------------------------------------------------------
 -- Tab 1: Balls & FX
 ---------------------------------------------------------------------
-local CatalogPage = createTab("Balls & FX")
+local CatalogPage = createTab("Balls & FX", "✦")
 
 local SearchBox = Instance.new("TextBox")
 SearchBox.Size = UDim2.new(1, -196, 0, 30); SearchBox.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
@@ -1040,31 +1143,41 @@ createFilterPill("Auras", "Aura")
 createFilterPill("Trails", "Trail")
 
 local function addCatalogCard(item)
+    local accent = item.Primary or Color3.fromRGB(0, 235, 185)
     local card = Instance.new("Frame")
-    card.BackgroundColor3 = Color3.fromRGB(17, 23, 32); card.BorderSizePixel = 0; card.Parent = GridHolder
-    addCorner(card, 10); addStroke(card, item.Primary or Color3.fromRGB(0, 225, 165), 1, 0.45)
+    card.BackgroundColor3 = Color3.fromRGB(16, 22, 36); card.BackgroundTransparency = 0.08
+    card.BorderSizePixel = 0; card.Parent = GridHolder
+    addCorner(card, 12); addStroke(card, accent, 1.1, 0.4)
 
     local swatch = Instance.new("Frame")
-    swatch.Size = UDim2.fromOffset(7, 72); swatch.Position = UDim2.fromOffset(8, 11)
-    swatch.BackgroundColor3 = item.Primary or Color3.fromRGB(0, 225, 165); swatch.BorderSizePixel = 0; swatch.Parent = card; addCorner(swatch, 4)
+    swatch.Size = UDim2.fromOffset(6, 72); swatch.Position = UDim2.fromOffset(9, 11)
+    swatch.BackgroundColor3 = accent; swatch.BorderSizePixel = 0; swatch.Parent = card; addCorner(swatch, 3)
+
+    local rarityBadge = Instance.new("TextLabel")
+    rarityBadge.Size = UDim2.fromOffset(62, 16); rarityBadge.Position = UDim2.new(1, -70, 0, 8)
+    rarityBadge.BackgroundColor3 = Color3.fromRGB(24, 32, 52); rarityBadge.Font = Enum.Font.GothamBold
+    rarityBadge.Text = string.upper(tostring(item.Rarity or "VBL")); rarityBadge.TextColor3 = accent
+    rarityBadge.TextSize = 9; rarityBadge.Parent = card; addCorner(rarityBadge, 5)
 
     local nameLbl = Instance.new("TextLabel")
-    nameLbl.Size = UDim2.new(1, -24, 0, 18); nameLbl.Position = UDim2.fromOffset(21, 9)
+    nameLbl.Size = UDim2.new(1, -92, 0, 18); nameLbl.Position = UDim2.fromOffset(22, 8)
     nameLbl.BackgroundTransparency = 1; nameLbl.Font = Enum.Font.GothamBold; nameLbl.Text = item.Name
-    nameLbl.TextColor3 = Color3.fromRGB(238, 250, 246); nameLbl.TextSize = 12
+    nameLbl.TextColor3 = Color3.fromRGB(240, 248, 255); nameLbl.TextSize = 12
     nameLbl.TextXAlignment = Enum.TextXAlignment.Left; nameLbl.TextTruncate = Enum.TextTruncate.AtEnd; nameLbl.Parent = card
 
     local subLbl = Instance.new("TextLabel")
-    subLbl.Size = UDim2.new(1, -24, 0, 14); subLbl.Position = UDim2.fromOffset(21, 28)
-    subLbl.BackgroundTransparency = 1; subLbl.Font = Enum.Font.Gotham
-    subLbl.Text = item.Category .. " • " .. (item.Rarity or "VBL")
-    subLbl.TextColor3 = Color3.fromRGB(145, 168, 178); subLbl.TextSize = 10; subLbl.TextXAlignment = Enum.TextXAlignment.Left; subLbl.Parent = card
+    subLbl.Size = UDim2.new(1, -28, 0, 14); subLbl.Position = UDim2.fromOffset(22, 28)
+    subLbl.BackgroundTransparency = 1; subLbl.Font = Enum.Font.GothamSemibold
+    subLbl.Text = item.Category; subLbl.TextColor3 = Color3.fromRGB(135, 158, 190)
+    subLbl.TextSize = 10; subLbl.TextXAlignment = Enum.TextXAlignment.Left; subLbl.Parent = card
 
     local applyBtn = Instance.new("TextButton")
-    applyBtn.Size = UDim2.new(1, -28, 0, 24); applyBtn.Position = UDim2.fromOffset(21, 58)
-    applyBtn.BackgroundColor3 = Color3.fromRGB(0, 185, 130); applyBtn.Font = Enum.Font.GothamBold
+    applyBtn.Size = UDim2.new(1, -30, 0, 26); applyBtn.Position = UDim2.fromOffset(22, 57)
+    applyBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255); applyBtn.Font = Enum.Font.GothamBold
     applyBtn.Text = (item.Category == "ScoreFX") and "Equip & Test" or "Equip"
-    applyBtn.TextColor3 = Color3.fromRGB(10, 14, 18); applyBtn.TextSize = 11; applyBtn.Parent = card; addCorner(applyBtn, 6)
+    applyBtn.TextColor3 = Color3.fromRGB(9, 13, 22); applyBtn.TextSize = 11; applyBtn.Parent = card
+    addCorner(applyBtn, 7)
+    addGradient(applyBtn, Color3.fromRGB(0, 235, 185), Color3.fromRGB(70, 155, 255), 0)
 
     applyBtn.MouseButton1Click:Connect(function()
         applyCatalogItem(item)
@@ -1118,7 +1231,7 @@ SearchBox:GetPropertyChangedSignal("Text"):Connect(refreshCatalogVisibility)
 ---------------------------------------------------------------------
 -- Tab 2: Auto & Aim (Delta-Style Auto Receive, Auto Jump, Smart Corner)
 ---------------------------------------------------------------------
-local AutoPage = createTab("Auto & Aim")
+local AutoPage = createTab("Auto & Aim", "◎")
 local AutoLayout = Instance.new("UIListLayout"); AutoLayout.Padding = UDim.new(0, 7); AutoLayout.Parent = AutoPage
 
 addToggleRow(AutoPage, "Auto Move to Ball (Auto Receive)", State.AutoReceiveEnabled, function(v) State.AutoReceiveEnabled = v end)
@@ -1175,7 +1288,7 @@ addSliderRow(AutoPage, "Court Length", 20, 180, State.FieldLength, function(v) S
 ---------------------------------------------------------------------
 -- Tab 3: ESP & Hitbox
 ---------------------------------------------------------------------
-local EspPage = createTab("ESP & Hitbox")
+local EspPage = createTab("ESP & Hitbox", "◈")
 local EspLayout = Instance.new("UIListLayout"); EspLayout.Padding = UDim.new(0, 7); EspLayout.Parent = EspPage
 
 addToggleRow(EspPage, "Ball Landing Ring (Floor)", State.LandingPredictorEnabled, function(v) State.LandingPredictorEnabled = v end)
@@ -1189,7 +1302,7 @@ addSliderRow(EspPage, "Reach Sphere Radius", 5, 22, State.ReachRadius, function(
 ---------------------------------------------------------------------
 -- Tab 4: Movement & Safe Guard
 ---------------------------------------------------------------------
-local MovePage = createTab("Movement")
+local MovePage = createTab("Movement", "⚡")
 local MoveLayout = Instance.new("UIListLayout"); MoveLayout.Padding = UDim.new(0, 7); MoveLayout.Parent = MovePage
 
 addToggleRow(MovePage, "Custom WalkSpeed", State.CustomSpeedEnabled, function(v)
