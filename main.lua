@@ -1,6 +1,7 @@
--- VBL HUB v5 (Luau) - Volleyball Legends Edition
--- Real ReplicatedStorage Balls & ScoreEffects visual swapper, Physics Ball Landing Predictor,
--- Smart Enemy Auto-Corner (Free Camera / Jump-or-Ball Face), Low-Lag CLIENT_BALL Hitbox, Intro Tweens
+-- VBL HUB v6 (Luau) - Delta Mobile & PC Complete Edition
+-- Features: Auto Receive (Auto Move to Landing), Auto Jump (Spike Timing), Ball Trajectory Arc ESP + Landing Ring,
+-- Smart Enemy Auto-Corner (Free Camera), Auto Set, WalkSpeed & JumpPower, Low-Lag CLIENT_BALL Hitbox,
+-- VBL ReplicatedStorage Balls & ScoreEffects Visual Catalog + Splash Intro & Open/Close Tweens
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -12,25 +13,21 @@ local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
 local function getGuiParent()
-    local ok, coreGui = pcall(function()
-        return game:GetService("CoreGui")
-    end)
+    local ok, coreGui = pcall(function() return game:GetService("CoreGui") end)
     if ok and coreGui then
         local testOk = pcall(function()
             local f = Instance.new("Folder")
             f.Parent = coreGui
             f:Destroy()
         end)
-        if testOk then
-            return coreGui
-        end
+        if testOk then return coreGui end
     end
     return PlayerGui
 end
 
-local UI_NAME = "VBLHubV5"
+local UI_NAME = "VBLHubV6"
 local guiParent = getGuiParent()
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", UI_NAME }) do
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", UI_NAME }) do
     if guiParent:FindFirstChild(oldName) then
         guiParent[oldName]:Destroy()
     end
@@ -40,40 +37,47 @@ end
 -- State & Config
 ---------------------------------------------------------------------
 local State = {
-    SelectedSkin = nil,
+    -- Visuals
     SelectedAura = nil,
     SelectedTrail = nil,
     SelectedBallFX = nil,
-    SelectedGameBallSkin = nil, -- Template from ReplicatedStorage Balls/Skins
-    SelectedGameScoreFX = nil,  -- Template from ReplicatedStorage ScoreEffects/Effects
-
+    SelectedGameBallSkin = nil,
+    SelectedGameScoreFX = nil,
     HeadlessEnabled = false,
     KorbloxRightEnabled = false,
     KorbloxLeftEnabled = false,
-    GhostBodyEnabled = false,
     HaloEnabled = false,
     JumpBurstEnabled = false,
 
-    -- Smart Auto Corner & Set (Free Camera!)
+    -- Auto Play & Smart Aim
+    AutoReceiveEnabled = false,  -- Auto-walk to predicted landing spot on your side
+    AutoJumpEnabled = false,     -- Auto-jump when ball is in spike window
     AutoCornerEnabled = false,
     AutoSetEnabled = false,
     AutoFaceOnHitOnly = true,
     HitRange = 18,
     ShowCourtBounds = true,
-    CornerMode = "Auto Smart", -- "Auto Smart" | "Enemy Far" | "Enemy Left" | "Enemy Right" | "Enemy Field"
+    CornerMode = "Auto Smart",
     SplitAxis = "Z",
     FieldWidth = 56,
     FieldLength = 104,
     FieldCenter = Vector3.new(0, 0, 0),
     FloorY = 0,
 
-    -- Ball Landing Prediction & Low-Lag Hitbox
+    -- ESP & Hitbox
     LandingPredictorEnabled = true,
+    TrajectoryLineEnabled = true,
     HitboxEnabled = false,
     HitboxSize = 10,
     HitboxTransparency = 0.72,
     ReachSphereEnabled = false,
     ReachRadius = 12,
+
+    -- Movement & Safe Guard
+    CustomSpeedEnabled = false,
+    WalkSpeed = 24,
+    CustomJumpEnabled = false,
+    JumpPower = 65,
     SmoothAimGuard = true,
     SafeHitboxCap = true,
 
@@ -82,22 +86,15 @@ local State = {
     SetKey = Enum.KeyCode.F,
 }
 
-local ActiveVisuals = {
-    Skin = {},
-    Aura = {},
-    Trail = {},
-    BallFX = {},
-    Avatar = {},
-}
-
-local OriginalColors = {}
+local ActiveVisuals = { Aura = {}, Trail = {}, BallFX = {}, Avatar = {} }
 local OriginalAvatarProps = {}
 local TrackedBallBoxes = {}
 local HiddenBallOriginals = {}
 local MarkersDirty = true
+local DefaultWalkSpeed, DefaultJumpPower = 16, 50
 
 ---------------------------------------------------------------------
--- Built-in Presets (Plus Dynamic In-Game Balls & ScoreEffects)
+-- Built-in Presets
 ---------------------------------------------------------------------
 local CatalogItems = {
     { Id = "avatar_headless", Name = "Headless", Category = "Avatar", Rarity = "Mythic", Primary = Color3.fromRGB(210, 225, 255), Action = "Headless" },
@@ -167,9 +164,7 @@ end
 ---------------------------------------------------------------------
 local function restoreHiddenBallVisuals()
     for part, origTrans in pairs(HiddenBallOriginals) do
-        pcall(function()
-            if part and part.Parent then part.Transparency = origTrans end
-        end)
+        pcall(function() if part and part.Parent then part.Transparency = origTrans end end)
     end
     HiddenBallOriginals = {}
 end
@@ -184,11 +179,6 @@ local function clearCategory(category)
 
     if category == "BallFX" then
         restoreHiddenBallVisuals()
-    elseif category == "Skin" then
-        for part, color in pairs(OriginalColors) do
-            if part and part.Parent then part.Color = color end
-        end
-        OriginalColors = {}
     elseif category == "Avatar" then
         for inst, props in pairs(OriginalAvatarProps) do
             if inst and inst.Parent then
@@ -201,10 +191,7 @@ local function clearCategory(category)
 end
 
 local function clearAllVisuals()
-    for cat in pairs(ActiveVisuals) do
-        clearCategory(cat)
-    end
-    State.SelectedSkin = nil
+    for cat in pairs(ActiveVisuals) do clearCategory(cat) end
     State.SelectedAura = nil
     State.SelectedTrail = nil
     State.SelectedBallFX = nil
@@ -213,7 +200,6 @@ local function clearAllVisuals()
     State.HeadlessEnabled = false
     State.KorbloxRightEnabled = false
     State.KorbloxLeftEnabled = false
-    State.GhostBodyEnabled = false
     State.HaloEnabled = false
     State.JumpBurstEnabled = false
 end
@@ -233,16 +219,12 @@ local function playScoreFXAt(position)
 
         local clone = tmpl:Clone()
         if clone:IsA("BasePart") then
-            clone.Anchored = true
-            clone.CanCollide = false
+            clone.Anchored = true; clone.CanCollide = false
             clone.CFrame = CFrame.new(position)
             clone.Parent = anchor
         elseif clone:IsA("Model") then
             for _, p in ipairs(clone:GetDescendants()) do
-                if p:IsA("BasePart") then
-                    p.Anchored = true
-                    p.CanCollide = false
-                end
+                if p:IsA("BasePart") then p.Anchored = true; p.CanCollide = false end
             end
             clone:PivotTo(CFrame.new(position))
             clone.Parent = anchor
@@ -251,74 +233,49 @@ local function playScoreFXAt(position)
         end
 
         for _, d in ipairs(anchor:GetDescendants()) do
-            if d:IsA("ParticleEmitter") then
-                d:Emit(math.max(d.Rate, 28))
-            elseif d:IsA("Sound") then
-                d:Play()
-            end
+            if d:IsA("ParticleEmitter") then d:Emit(math.max(d.Rate, 28))
+            elseif d:IsA("Sound") then d:Play() end
         end
 
-        task.delay(2.5, function()
-            if anchor and anchor.Parent then anchor:Destroy() end
-        end)
+        task.delay(2.5, function() if anchor and anchor.Parent then anchor:Destroy() end end)
     end)
 end
 
--- Swaps the visual appearance of CLIENT_BALL to a real in-game Ball Skin from ReplicatedStorage!
 local function applyGameBallSkinToPart(ballPart, template)
     if not ballPart or not ballPart.Parent or not template then return end
     pcall(function()
-        if ballPart:FindFirstChild("VBLGameBallSkin") then
-            ballPart.VBLGameBallSkin:Destroy()
-        end
-
+        if ballPart:FindFirstChild("VBLGameBallSkin") then ballPart.VBLGameBallSkin:Destroy() end
         local clone = template:Clone()
         clone.Name = "VBLGameBallSkin"
 
         if clone:IsA("BasePart") then
-            if not HiddenBallOriginals[ballPart] then
-                HiddenBallOriginals[ballPart] = ballPart.Transparency
-            end
+            if not HiddenBallOriginals[ballPart] then HiddenBallOriginals[ballPart] = ballPart.Transparency end
             ballPart.Transparency = 1
-            clone.CanCollide = false
-            clone.CanTouch = false
-            clone.CanQuery = false
-            clone.Massless = true
-            clone.Anchored = false
+            clone.CanCollide = false; clone.CanTouch = false; clone.CanQuery = false
+            clone.Massless = true; clone.Anchored = false
             clone.CFrame = ballPart.CFrame
             local weld = Instance.new("WeldConstraint")
-            weld.Part0 = ballPart
-            weld.Part1 = clone
-            weld.Parent = clone
+            weld.Part0 = ballPart; weld.Part1 = clone; weld.Parent = clone
             clone.Parent = ballPart
         elseif clone:IsA("Model") then
             local primary = clone.PrimaryPart or clone:FindFirstChildWhichIsA("BasePart", true)
             if primary then
-                if not HiddenBallOriginals[ballPart] then
-                    HiddenBallOriginals[ballPart] = ballPart.Transparency
-                end
+                if not HiddenBallOriginals[ballPart] then HiddenBallOriginals[ballPart] = ballPart.Transparency end
                 ballPart.Transparency = 1
                 for _, p in ipairs(clone:GetDescendants()) do
                     if p:IsA("BasePart") then
-                        p.CanCollide = false
-                        p.CanTouch = false
-                        p.CanQuery = false
-                        p.Massless = true
-                        p.Anchored = false
+                        p.CanCollide = false; p.CanTouch = false; p.CanQuery = false
+                        p.Massless = true; p.Anchored = false
                     end
                 end
                 clone:PivotTo(ballPart.CFrame)
                 local weld = Instance.new("WeldConstraint")
-                weld.Part0 = ballPart
-                weld.Part1 = primary
-                weld.Parent = primary
+                weld.Part0 = ballPart; weld.Part1 = primary; weld.Parent = primary
                 clone.Parent = ballPart
             else
-                clone:Destroy()
-                return
+                clone:Destroy(); return
             end
         else
-            -- Trail / ParticleEmitter / Texture / SpecialMesh
             clone.Parent = ballPart
         end
         table.insert(ActiveVisuals.BallFX, clone)
@@ -329,41 +286,25 @@ local function attachBallFXToPart(ballPart, item)
     if not ballPart or not ballPart:IsA("BasePart") or ballPart:FindFirstChild("VBLBallHighlight") then return end
     local hl = Instance.new("Highlight")
     hl.Name = "VBLBallHighlight"
-    hl.FillColor = item.Primary
-    hl.OutlineColor = item.Secondary
-    hl.FillTransparency = 0.55
-    hl.OutlineTransparency = 0
-    hl.Adornee = ballPart
-    hl.Parent = ballPart
+    hl.FillColor = item.Primary; hl.OutlineColor = item.Secondary
+    hl.FillTransparency = 0.55; hl.OutlineTransparency = 0
+    hl.Adornee = ballPart; hl.Parent = ballPart
 
-    local a0 = Instance.new("Attachment")
-    a0.Position = Vector3.new(0, 0.8, 0)
-    a0.Parent = ballPart
-    local a1 = Instance.new("Attachment")
-    a1.Position = Vector3.new(0, -0.8, 0)
-    a1.Parent = ballPart
-
+    local a0 = Instance.new("Attachment"); a0.Position = Vector3.new(0, 0.8, 0); a0.Parent = ballPart
+    local a1 = Instance.new("Attachment"); a1.Position = Vector3.new(0, -0.8, 0); a1.Parent = ballPart
     local trail = Instance.new("Trail")
-    trail.Name = "VBLBallTrail"
-    trail.Attachment0 = a0
-    trail.Attachment1 = a1
+    trail.Name = "VBLBallTrail"; trail.Attachment0 = a0; trail.Attachment1 = a1
     trail.Color = ColorSequence.new(item.Primary, item.Secondary)
-    trail.Lifetime = 0.45
-    trail.LightEmission = 0.8
-    trail.Parent = ballPart
+    trail.Lifetime = 0.45; trail.LightEmission = 0.8; trail.Parent = ballPart
 
-    table.insert(ActiveVisuals.BallFX, hl)
-    table.insert(ActiveVisuals.BallFX, trail)
-    table.insert(ActiveVisuals.BallFX, a0)
-    table.insert(ActiveVisuals.BallFX, a1)
+    table.insert(ActiveVisuals.BallFX, hl); table.insert(ActiveVisuals.BallFX, trail)
+    table.insert(ActiveVisuals.BallFX, a0); table.insert(ActiveVisuals.BallFX, a1)
 end
 
 local function applyBallFX(item)
     clearCategory("BallFX")
     State.SelectedBallFX = item
-    for _, ball in ipairs(getTopLevelBalls()) do
-        attachBallFXToPart(ball, item)
-    end
+    for _, ball in ipairs(getTopLevelBalls()) do attachBallFXToPart(ball, item) end
 end
 
 local function applyAura(item)
@@ -371,16 +312,13 @@ local function applyAura(item)
     State.SelectedAura = item
     local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
     if not root then return end
-
     local emitter = Instance.new("ParticleEmitter")
     emitter.Name = "VBLCatalogAura"
     emitter.Color = ColorSequence.new(item.Primary, Color3.new(1, 1, 1))
-    emitter.Rate = item.Rate or 26
-    emitter.Lifetime = NumberRange.new(0.45, 0.9)
+    emitter.Rate = item.Rate or 26; emitter.Lifetime = NumberRange.new(0.45, 0.9)
     emitter.Speed = item.Speed or NumberRange.new(2, 5)
     emitter.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, item.Size or 0.55), NumberSequenceKeypoint.new(1, 0) })
-    emitter.LightEmission = 0.65
-    emitter.SpreadAngle = Vector2.new(180, 180)
+    emitter.LightEmission = 0.65; emitter.SpreadAngle = Vector2.new(180, 180)
     emitter.Parent = root
     table.insert(ActiveVisuals.Aura, emitter)
 end
@@ -390,27 +328,15 @@ local function applyTrail(item)
     State.SelectedTrail = item
     local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
     if not root then return end
-
-    local a0 = Instance.new("Attachment")
-    a0.Position = Vector3.new(0, 1.35, 0)
-    a0.Parent = root
-    local a1 = Instance.new("Attachment")
-    a1.Position = Vector3.new(0, -1.35, 0)
-    a1.Parent = root
-
+    local a0 = Instance.new("Attachment"); a0.Position = Vector3.new(0, 1.35, 0); a0.Parent = root
+    local a1 = Instance.new("Attachment"); a1.Position = Vector3.new(0, -1.35, 0); a1.Parent = root
     local trail = Instance.new("Trail")
-    trail.Name = "VBLCatalogTrail"
-    trail.Attachment0 = a0
-    trail.Attachment1 = a1
+    trail.Name = "VBLCatalogTrail"; trail.Attachment0 = a0; trail.Attachment1 = a1
     trail.Color = ColorSequence.new(item.Primary, item.Secondary or Color3.new(1, 1, 1))
-    trail.Lifetime = item.Lifetime or 0.5
-    trail.LightEmission = 0.7
+    trail.Lifetime = item.Lifetime or 0.5; trail.LightEmission = 0.7
     trail.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.05), NumberSequenceKeypoint.new(1, 1) })
     trail.Parent = root
-
-    table.insert(ActiveVisuals.Trail, trail)
-    table.insert(ActiveVisuals.Trail, a0)
-    table.insert(ActiveVisuals.Trail, a1)
+    table.insert(ActiveVisuals.Trail, trail); table.insert(ActiveVisuals.Trail, a0); table.insert(ActiveVisuals.Trail, a1)
 end
 
 local function saveOriginalAvatarProp(inst)
@@ -425,48 +351,26 @@ end
 local function attachKorbloxStump(upperLeg)
     if not upperLeg or not upperLeg:IsA("BasePart") then return end
     local stump = Instance.new("Part")
-    stump.Name = "VBLKorbloxStump"
-    stump.Size = Vector3.new(0.55, 1.05, 0.55)
-    stump.Color = Color3.fromRGB(32, 36, 58)
-    stump.Material = Enum.Material.SmoothPlastic
-    stump.CanCollide = false
-    stump.Massless = true
-    stump.CFrame = upperLeg.CFrame * CFrame.new(0, -0.35, 0)
-    stump.Parent = upperLeg
-
-    local mesh = Instance.new("SpecialMesh")
-    mesh.MeshType = Enum.MeshType.Cylinder
-    mesh.Scale = Vector3.new(1.15, 0.75, 0.75)
-    mesh.Parent = stump
-
-    local weld = Instance.new("WeldConstraint")
-    weld.Part0 = upperLeg
-    weld.Part1 = stump
-    weld.Parent = stump
+    stump.Name = "VBLKorbloxStump"; stump.Size = Vector3.new(0.55, 1.05, 0.55)
+    stump.Color = Color3.fromRGB(32, 36, 58); stump.Material = Enum.Material.SmoothPlastic
+    stump.CanCollide = false; stump.Massless = true
+    stump.CFrame = upperLeg.CFrame * CFrame.new(0, -0.35, 0); stump.Parent = upperLeg
+    local mesh = Instance.new("SpecialMesh"); mesh.MeshType = Enum.MeshType.Cylinder
+    mesh.Scale = Vector3.new(1.15, 0.75, 0.75); mesh.Parent = stump
+    local weld = Instance.new("WeldConstraint"); weld.Part0 = upperLeg; weld.Part1 = stump; weld.Parent = stump
     table.insert(ActiveVisuals.Avatar, stump)
 end
 
 local function attachHalo(head)
     if not head or not head:IsA("BasePart") then return end
     local halo = Instance.new("Part")
-    halo.Name = "VBLNeonHalo"
-    halo.Size = Vector3.new(1.7, 0.14, 1.7)
-    halo.Color = Color3.fromRGB(0, 235, 165)
-    halo.Material = Enum.Material.Neon
-    halo.CanCollide = false
-    halo.Massless = true
-    halo.CFrame = head.CFrame * CFrame.new(0, 1.15, 0) * CFrame.Angles(0, 0, math.rad(90))
-    halo.Parent = head
-
-    local mesh = Instance.new("SpecialMesh")
-    mesh.MeshType = Enum.MeshType.Cylinder
-    mesh.Scale = Vector3.new(0.2, 1, 1)
-    mesh.Parent = halo
-
-    local weld = Instance.new("WeldConstraint")
-    weld.Part0 = head
-    weld.Part1 = halo
-    weld.Parent = halo
+    halo.Name = "VBLNeonHalo"; halo.Size = Vector3.new(1.7, 0.14, 1.7)
+    halo.Color = Color3.fromRGB(0, 235, 165); halo.Material = Enum.Material.Neon
+    halo.CanCollide = false; halo.Massless = true
+    halo.CFrame = head.CFrame * CFrame.new(0, 1.15, 0) * CFrame.Angles(0, 0, math.rad(90)); halo.Parent = head
+    local mesh = Instance.new("SpecialMesh"); mesh.MeshType = Enum.MeshType.Cylinder
+    mesh.Scale = Vector3.new(0.2, 1, 1); mesh.Parent = halo
+    local weld = Instance.new("WeldConstraint"); weld.Part0 = head; weld.Part1 = halo; weld.Parent = halo
     table.insert(ActiveVisuals.Avatar, halo)
 end
 
@@ -478,41 +382,29 @@ local function applyAvatarCosmetics()
     if State.HeadlessEnabled then
         local head = character:FindFirstChild("Head")
         if head and head:IsA("BasePart") then
-            saveOriginalAvatarProp(head)
-            head.Transparency = 1
+            saveOriginalAvatarProp(head); head.Transparency = 1
             for _, child in ipairs(head:GetChildren()) do
-                if child:IsA("Decal") then
-                    saveOriginalAvatarProp(child)
-                    child.Transparency = 1
-                end
+                if child:IsA("Decal") then saveOriginalAvatarProp(child); child.Transparency = 1 end
             end
         end
     end
-
     if State.HaloEnabled then
         local head = character:FindFirstChild("Head")
         if head then attachHalo(head) end
     end
-
     local function hideKorbloxSide(side)
         for _, name in ipairs({ side .. "UpperLeg", side .. "LowerLeg", side .. "Foot" }) do
             local p = character:FindFirstChild(name)
-            if p and p:IsA("BasePart") then
-                saveOriginalAvatarProp(p)
-                p.Transparency = 1
-            end
+            if p and p:IsA("BasePart") then saveOriginalAvatarProp(p); p.Transparency = 1 end
         end
         local r6Leg = character:FindFirstChild(side .. " Leg")
         if r6Leg and r6Leg:IsA("BasePart") then
-            saveOriginalAvatarProp(r6Leg)
-            r6Leg.Transparency = 1
-            attachKorbloxStump(r6Leg)
+            saveOriginalAvatarProp(r6Leg); r6Leg.Transparency = 1; attachKorbloxStump(r6Leg)
         else
             local upper = character:FindFirstChild(side .. "UpperLeg")
             if upper then attachKorbloxStump(upper) end
         end
     end
-
     if State.KorbloxRightEnabled then hideKorbloxSide("Right") end
     if State.KorbloxLeftEnabled then hideKorbloxSide("Left") end
 end
@@ -521,21 +413,18 @@ local function bindJumpBurst(character)
     local hum = character:FindFirstChildOfClass("Humanoid")
     local root = character:FindFirstChild("HumanoidRootPart")
     if not hum or not root then return end
+    DefaultWalkSpeed = hum.WalkSpeed
+    DefaultJumpPower = hum.JumpPower
     hum.Jumping:Connect(function(isJumping)
         if isJumping and State.JumpBurstEnabled and root and root.Parent then
             local burst = Instance.new("ParticleEmitter")
             burst.Color = ColorSequence.new(Color3.fromRGB(0, 245, 185), Color3.fromRGB(255, 255, 255))
-            burst.Lifetime = NumberRange.new(0.25, 0.45)
-            burst.Speed = NumberRange.new(10, 18)
+            burst.Lifetime = NumberRange.new(0.25, 0.45); burst.Speed = NumberRange.new(10, 18)
             burst.SpreadAngle = Vector2.new(180, 180)
             burst.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.6), NumberSequenceKeypoint.new(1, 0) })
-            burst.LightEmission = 0.8
-            burst.Rate = 0
-            burst.Parent = root
+            burst.LightEmission = 0.8; burst.Rate = 0; burst.Parent = root
             burst:Emit(18)
-            task.delay(0.55, function()
-                if burst and burst.Parent then burst:Destroy() end
-            end)
+            task.delay(0.55, function() if burst and burst.Parent then burst:Destroy() end end)
         end
     end)
 end
@@ -567,9 +456,7 @@ local function applyCatalogItem(item)
     elseif item.Category == "BallSkin" and item.Template then
         clearCategory("BallFX")
         State.SelectedGameBallSkin = item.Template
-        for _, ball in ipairs(getTopLevelBalls()) do
-            applyGameBallSkinToPart(ball, item.Template)
-        end
+        for _, ball in ipairs(getTopLevelBalls()) do applyGameBallSkinToPart(ball, item.Template) end
     elseif item.Category == "ScoreFX" and item.Template then
         State.SelectedGameScoreFX = item.Template
         local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
@@ -596,8 +483,7 @@ local function refreshExistingBoxProps()
     local vec = Vector3.new(sz, sz, sz)
     for _, box in pairs(TrackedBallBoxes) do
         if box and box.Parent then
-            box.Size = vec
-            box.Transparency = State.HitboxTransparency
+            box.Size = vec; box.Transparency = State.HitboxTransparency
         end
     end
 end
@@ -606,29 +492,18 @@ local function attachHitboxToBall(ballPart)
     if not ballPart or not ballPart.Parent or TrackedBallBoxes[ballPart] then return end
     local sz = getEffectiveHitboxSize()
     local parentTarget = (ballPart.Parent and ballPart.Parent:IsA("Model")) and ballPart.Parent or workspace
-
     local box = Instance.new("Part")
-    box.Name = "VBLBallHitbox"
-    box.Shape = Enum.PartType.Ball
-    box.Size = Vector3.new(sz, sz, sz)
-    box.CFrame = ballPart.CFrame
-    box.Color = Color3.fromRGB(0, 235, 165)
-    box.Material = Enum.Material.ForceField
+    box.Name = "VBLBallHitbox"; box.Shape = Enum.PartType.Ball
+    box.Size = Vector3.new(sz, sz, sz); box.CFrame = ballPart.CFrame
+    box.Color = Color3.fromRGB(0, 235, 165); box.Material = Enum.Material.ForceField
     box.Transparency = State.HitboxTransparency
-    box.CanCollide = false
-    box.CanTouch = true
-    box.CanQuery = true
-    box.Anchored = false
-    box.Massless = true
-    box.Parent = parentTarget
+    box.CanCollide = false; box.CanTouch = true; box.CanQuery = true
+    box.Anchored = false; box.Massless = true; box.Parent = parentTarget
     TrackedBallBoxes[ballPart] = box
 end
 
 local function syncBallHitboxesNow()
-    if not State.HitboxEnabled then
-        clearBallBoxes()
-        return
-    end
+    if not State.HitboxEnabled then clearBallBoxes(); return end
     for _, ball in ipairs(getTopLevelBalls()) do
         attachHitboxToBall(ball)
         if State.SelectedBallFX then attachBallFXToPart(ball, State.SelectedBallFX) end
@@ -657,9 +532,9 @@ workspace.ChildRemoved:Connect(function(child)
 end)
 
 ---------------------------------------------------------------------
--- Physics Ball Landing Predictor + Smart Enemy Auto Corner
+-- Physics Ball Landing Predictor + Trajectory Arc + Smart Aim
 ---------------------------------------------------------------------
-local function predictBallLanding(ballPart, floorY)
+local function predictBallFlight(ballPart, floorY)
     local p0 = ballPart.Position
     local v0 = ballPart.AssemblyLinearVelocity
     local g = workspace.Gravity
@@ -667,23 +542,18 @@ local function predictBallLanding(ballPart, floorY)
 
     local dy = p0.Y - floorY
     if dy <= 0.2 then
-        return Vector3.new(p0.X, floorY + 0.1, p0.Z)
+        return Vector3.new(p0.X, floorY + 0.12, p0.Z), 0, g
     end
-
-    -- Solve: dy + v0.Y * t - 0.5 * g * t^2 = 0
     local disc = (v0.Y * v0.Y) + (2 * g * dy)
-    if disc < 0 then return Vector3.new(p0.X, floorY + 0.1, p0.Z) end
-    local t = (v0.Y + math.sqrt(disc)) / g
-    t = math.clamp(t, 0, 4)
-
-    return Vector3.new(p0.X + v0.X * t, floorY + 0.12, p0.Z + v0.Z * t)
+    if disc < 0 then return Vector3.new(p0.X, floorY + 0.12, p0.Z), 0, g end
+    local t = math.clamp((v0.Y + math.sqrt(disc)) / g, 0, 3.8)
+    return Vector3.new(p0.X + v0.X * t, floorY + 0.12, p0.Z + v0.Z * t), t, g
 end
 
 local function getEnemyAndOwnCorners(originPos)
     local c = State.FieldCenter
     local hw = State.FieldWidth * 0.5
     local hl = State.FieldLength * 0.5
-
     local enemyCorners, ownCorners = {}, {}
     if State.SplitAxis == "Z" then
         local playerSide = (originPos.Z >= c.Z) and 1 or -1
@@ -694,10 +564,7 @@ local function getEnemyAndOwnCorners(originPos)
             Vector3.new(c.X + hw, c.Y, enemyZ),
             Vector3.new(c.X, c.Y, enemyZ * 0.85 + c.Z * 0.15),
         }
-        ownCorners = {
-            Vector3.new(c.X - hw, c.Y, ownZ),
-            Vector3.new(c.X + hw, c.Y, ownZ),
-        }
+        ownCorners = { Vector3.new(c.X - hw, c.Y, ownZ), Vector3.new(c.X + hw, c.Y, ownZ) }
     else
         local playerSide = (originPos.X >= c.X) and 1 or -1
         local enemyX = c.X - playerSide * hw
@@ -707,25 +574,27 @@ local function getEnemyAndOwnCorners(originPos)
             Vector3.new(enemyX, c.Y, c.Z + hl),
             Vector3.new(enemyX * 0.85 + c.X * 0.15, c.Y, c.Z),
         }
-        ownCorners = {
-            Vector3.new(ownX, c.Y, c.Z - hl),
-            Vector3.new(ownX, c.Y, c.Z + hl),
-        }
+        ownCorners = { Vector3.new(ownX, c.Y, c.Z - hl), Vector3.new(ownX, c.Y, c.Z + hl) }
     end
     return enemyCorners, ownCorners
 end
 
+local function isSameSideOfNet(posA, posB)
+    local c = State.FieldCenter
+    if State.SplitAxis == "Z" then
+        return ((posA.Z >= c.Z) and 1 or -1) == ((posB.Z >= c.Z) and 1 or -1)
+    else
+        return ((posA.X >= c.X) and 1 or -1) == ((posB.X >= c.X) and 1 or -1)
+    end
+end
+
 local function getOpponentsOnEnemyHalf(originPos)
     local list = {}
-    local c = State.FieldCenter
-    local mySign = (State.SplitAxis == "Z") and ((originPos.Z >= c.Z) and 1 or -1) or ((originPos.X >= c.X) and 1 or -1)
-
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
             local r = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
-            if r then
-                local pSign = (State.SplitAxis == "Z") and ((r.Position.Z >= c.Z) and 1 or -1) or ((r.Position.X >= c.X) and 1 or -1)
-                if pSign ~= mySign then table.insert(list, r.Position) end
+            if r and not isSameSideOfNet(originPos, r.Position) then
+                table.insert(list, r.Position)
             end
         end
     end
@@ -742,9 +611,7 @@ local function computeSmartEnemyTargetPos(originPos)
         return enemySpots[(math.floor(os.clock() * 0.7) % 3) + 1]
     else
         local enemies = getOpponentsOnEnemyHalf(originPos)
-        if #enemies == 0 then
-            return enemySpots[(math.floor(os.clock() * 0.6) % 2) + 1]
-        end
+        if #enemies == 0 then return enemySpots[(math.floor(os.clock() * 0.6) % 2) + 1] end
         local bestSpot, bestClearance = enemySpots[1], -1
         for _, spot in ipairs(enemySpots) do
             local minEnemyDist = math.huge
@@ -752,10 +619,7 @@ local function computeSmartEnemyTargetPos(originPos)
                 local d = (spot - ePos).Magnitude
                 if d < minEnemyDist then minEnemyDist = d end
             end
-            if minEnemyDist > bestClearance then
-                bestClearance = minEnemyDist
-                bestSpot = spot
-            end
+            if minEnemyDist > bestClearance then bestClearance = minEnemyDist; bestSpot = spot end
         end
         return bestSpot
     end
@@ -770,10 +634,7 @@ local function detectCourtInWorkspace()
             for _, kw in ipairs(keywords) do
                 if string.find(lower, kw, 1, true) and obj.Size.X >= 20 and obj.Size.Z >= 20 then
                     local area = obj.Size.X * obj.Size.Z
-                    if area > bestArea and area < 50000 then
-                        bestArea = area
-                        bestPart = obj
-                    end
+                    if area > bestArea and area < 50000 then bestArea = area; bestPart = obj end
                 end
             end
         end
@@ -797,31 +658,64 @@ local function findNearestTeammatePos(originPos)
             local r = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
             if r then
                 local d = (r.Position - originPos).Magnitude
-                if d < bestDist and d > 3 then
-                    bestDist = d
-                    bestPos = r.Position
-                end
+                if d < bestDist and d > 3 then bestDist = d; bestPos = r.Position end
             end
         end
     end
     return bestPos
 end
 
+-- Pooled Trajectory Arc Segments (6 parts, zero per-frame allocation)
+local ArcSegments = {}
+local function clearArcSegments()
+    for _, seg in ipairs(ArcSegments) do
+        if seg and seg.Parent then seg:Destroy() end
+    end
+    ArcSegments = {}
+end
+
+local function updateTrajectoryArc(ballPart, totalT, g)
+    if not State.TrajectoryLineEnabled or totalT < 0.08 then
+        clearArcSegments()
+        return
+    end
+    local p0 = ballPart.Position
+    local v0 = ballPart.AssemblyLinearVelocity
+    local count = 6
+    local prev = p0
+    for i = 1, count do
+        local ti = (totalT / count) * i
+        local pt = Vector3.new(p0.X + v0.X * ti, p0.Y + v0.Y * ti - 0.5 * g * ti * ti, p0.Z + v0.Z * ti)
+        local seg = ArcSegments[i]
+        if not seg or not seg.Parent then
+            seg = Instance.new("Part")
+            seg.Name = "VBLArcSeg_" .. i
+            seg.Anchored = true; seg.CanCollide = false; seg.CanTouch = false; seg.CanQuery = false
+            seg.Material = Enum.Material.Neon
+            seg.Color = Color3.fromRGB(0, 225, 255)
+            seg.Transparency = 0.35
+            seg.Parent = workspace
+            ArcSegments[i] = seg
+        end
+        local dist = (pt - prev).Magnitude
+        if dist > 0.05 then
+            seg.Size = Vector3.new(0.18, 0.18, dist)
+            seg.CFrame = CFrame.lookAt((prev + pt) * 0.5, pt)
+        end
+        prev = pt
+    end
+end
+
 local previewPart, setPreviewPart, reachPart, landingMarker
 local cornerMarkers = {}
 
 local function clearCornerMarkers()
-    for _, m in ipairs(cornerMarkers) do
-        if m and m.Parent then m:Destroy() end
-    end
+    for _, m in ipairs(cornerMarkers) do if m and m.Parent then m:Destroy() end end
     cornerMarkers = {}
 end
 
 local function refreshCourtMarkers(originPos)
-    if not (State.AutoCornerEnabled and State.ShowCourtBounds) then
-        clearCornerMarkers()
-        return
-    end
+    if not (State.AutoCornerEnabled and State.ShowCourtBounds) then clearCornerMarkers(); return end
     local enemyCorners, ownCorners = getEnemyAndOwnCorners(originPos)
     local all = {
         { Pos = enemyCorners[1], Color = Color3.fromRGB(0, 235, 165) },
@@ -833,178 +727,103 @@ local function refreshCourtMarkers(originPos)
         local m = cornerMarkers[i]
         if not m or not m.Parent then
             m = Instance.new("Part")
-            m.Name = "VBLCornerMarker_" .. i
-            m.Anchored = true
-            m.CanCollide = false
-            m.Material = Enum.Material.Neon
-            m.Transparency = 0.45
-            m.Size = Vector3.new(1.4, 5.5, 1.4)
-            m.Parent = workspace
+            m.Name = "VBLCornerMarker_" .. i; m.Anchored = true; m.CanCollide = false
+            m.Material = Enum.Material.Neon; m.Transparency = 0.45
+            m.Size = Vector3.new(1.4, 5.5, 1.4); m.Parent = workspace
             cornerMarkers[i] = m
         end
-        m.Color = all[i].Color
-        m.Position = all[i].Pos + Vector3.new(0, 2.75, 0)
+        m.Color = all[i].Color; m.Position = all[i].Pos + Vector3.new(0, 2.75, 0)
     end
 end
 
 ---------------------------------------------------------------------
--- UI Builder (Obsidian Emerald Theme + Intro & Open/Close Tweens)
+-- UI Builder (Obsidian Emerald 4-Tab Layout + Intro & Open/Close Tweens)
 ---------------------------------------------------------------------
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = UI_NAME
-ScreenGui.ResetOnSpawn = false
-ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.Parent = guiParent
+ScreenGui.Name = UI_NAME; ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; ScreenGui.Parent = guiParent
 
 local function addCorner(inst, radius)
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, radius or 10)
-    c.Parent = inst
-    return c
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, radius or 10); c.Parent = inst; return c
 end
-
 local function addStroke(inst, color, thickness, transparency)
     local s = Instance.new("UIStroke")
-    s.Color = color or Color3.fromRGB(0, 235, 165)
-    s.Thickness = thickness or 1
-    s.Transparency = transparency or 0.45
-    s.Parent = inst
-    return s
+    s.Color = color or Color3.fromRGB(0, 235, 165); s.Thickness = thickness or 1; s.Transparency = transparency or 0.45
+    s.Parent = inst; return s
 end
-
 local function makeDraggable(dragHandle, targetFrame)
     local dragging, dragStart, startPos, dragInput
     dragHandle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = targetFrame.Position
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then dragging = false end
-            end)
+            dragging = true; dragStart = input.Position; startPos = targetFrame.Position
+            input.Changed:Connect(function() if input.UserInputState == Enum.UserInputState.End then dragging = false end end)
         end
     end)
     dragHandle.InputChanged:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-            dragInput = input
-        end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then dragInput = input end
     end)
     UserInputService.InputChanged:Connect(function(input)
         if dragging and input == dragInput then
             local delta = input.Position - dragStart
-            targetFrame.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + delta.X,
-                startPos.Y.Scale, startPos.Y.Offset + delta.Y
-            )
+            targetFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
         end
     end)
 end
 
 local FloatingToggle = Instance.new("TextButton")
-FloatingToggle.Name = "VBLFloatingToggle"
-FloatingToggle.Size = UDim2.fromOffset(56, 56)
-FloatingToggle.Position = UDim2.new(0, 14, 0.5, -28)
-FloatingToggle.BackgroundColor3 = Color3.fromRGB(12, 16, 22)
-FloatingToggle.Font = Enum.Font.GothamBlack
-FloatingToggle.Text = "VBL"
-FloatingToggle.TextColor3 = Color3.fromRGB(0, 235, 165)
-FloatingToggle.TextSize = 14
-FloatingToggle.ZIndex = 10
-FloatingToggle.Parent = ScreenGui
-addCorner(FloatingToggle, 28)
-addStroke(FloatingToggle, Color3.fromRGB(0, 235, 165), 2, 0.15)
+FloatingToggle.Name = "VBLFloatingToggle"; FloatingToggle.Size = UDim2.fromOffset(56, 56)
+FloatingToggle.Position = UDim2.new(0, 14, 0.5, -28); FloatingToggle.BackgroundColor3 = Color3.fromRGB(12, 16, 22)
+FloatingToggle.Font = Enum.Font.GothamBlack; FloatingToggle.Text = "VBL"
+FloatingToggle.TextColor3 = Color3.fromRGB(0, 235, 165); FloatingToggle.TextSize = 14
+FloatingToggle.ZIndex = 10; FloatingToggle.Parent = ScreenGui
+addCorner(FloatingToggle, 28); addStroke(FloatingToggle, Color3.fromRGB(0, 235, 165), 2, 0.15)
 makeDraggable(FloatingToggle, FloatingToggle)
 
 local MainFrame = Instance.new("Frame")
-MainFrame.Size = UDim2.fromOffset(560, 415)
-MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
-MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
-MainFrame.BackgroundColor3 = Color3.fromRGB(11, 14, 20)
-MainFrame.BorderSizePixel = 0
-MainFrame.ClipsDescendants = true
-MainFrame.Visible = false
-MainFrame.Parent = ScreenGui
-addCorner(MainFrame, 16)
-addStroke(MainFrame, Color3.fromRGB(0, 235, 165), 1.5, 0.35)
+MainFrame.Size = UDim2.fromOffset(560, 420); MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0); MainFrame.BackgroundColor3 = Color3.fromRGB(11, 14, 20)
+MainFrame.BorderSizePixel = 0; MainFrame.ClipsDescendants = true; MainFrame.Visible = false; MainFrame.Parent = ScreenGui
+addCorner(MainFrame, 16); addStroke(MainFrame, Color3.fromRGB(0, 235, 165), 1.5, 0.35)
 
 local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
 local BaseScale = (vp.X < 750) and 0.8 or 1
-local MainScale = Instance.new("UIScale")
-MainScale.Scale = 0.05
-MainScale.Parent = MainFrame
-
-local BgGrad = Instance.new("UIGradient")
-BgGrad.Color = ColorSequence.new({
-    ColorSequenceKeypoint.new(0, Color3.fromRGB(14, 22, 26)),
-    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(10, 13, 18)),
-    ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 24, 30)),
-})
-BgGrad.Rotation = 125
-BgGrad.Parent = MainFrame
+local MainScale = Instance.new("UIScale"); MainScale.Scale = 0.05; MainScale.Parent = MainFrame
 
 local AccentStripe = Instance.new("Frame")
-AccentStripe.Size = UDim2.new(1, 0, 0, 3)
-AccentStripe.BackgroundColor3 = Color3.fromRGB(0, 235, 165)
-AccentStripe.BorderSizePixel = 0
-AccentStripe.ZIndex = 3
-AccentStripe.Parent = MainFrame
+AccentStripe.Size = UDim2.new(1, 0, 0, 3); AccentStripe.BackgroundColor3 = Color3.fromRGB(0, 235, 165)
+AccentStripe.BorderSizePixel = 0; AccentStripe.ZIndex = 3; AccentStripe.Parent = MainFrame
 
 local TopBar = Instance.new("Frame")
-TopBar.Size = UDim2.new(1, 0, 0, 46)
-TopBar.Position = UDim2.fromOffset(0, 3)
-TopBar.BackgroundColor3 = Color3.fromRGB(15, 20, 28)
-TopBar.BorderSizePixel = 0
-TopBar.ZIndex = 2
-TopBar.Parent = MainFrame
+TopBar.Size = UDim2.new(1, 0, 0, 44); TopBar.Position = UDim2.fromOffset(0, 3)
+TopBar.BackgroundColor3 = Color3.fromRGB(15, 20, 28); TopBar.BorderSizePixel = 0; TopBar.ZIndex = 2; TopBar.Parent = MainFrame
 makeDraggable(TopBar, MainFrame)
 
 local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -110, 1, 0)
-Title.Position = UDim2.fromOffset(16, 0)
-Title.BackgroundTransparency = 1
-Title.Font = Enum.Font.GothamBlack
-Title.Text = "VBL HUB v5  •  BALL SKINS & PREDICTOR"
-Title.TextColor3 = Color3.fromRGB(235, 250, 245)
-Title.TextSize = 14
-Title.TextXAlignment = Enum.TextXAlignment.Left
-Title.ZIndex = 2
-Title.Parent = TopBar
+Title.Size = UDim2.new(1, -100, 1, 0); Title.Position = UDim2.fromOffset(16, 0)
+Title.BackgroundTransparency = 1; Title.Font = Enum.Font.GothamBlack
+Title.Text = "VBL HUB v6  •  AUTO PLAY, ARC ESP & SKINS"
+Title.TextColor3 = Color3.fromRGB(235, 250, 245); Title.TextSize = 13
+Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZIndex = 2; Title.Parent = TopBar
 
 local MinBtn = Instance.new("TextButton")
-MinBtn.Size = UDim2.fromOffset(32, 28)
-MinBtn.Position = UDim2.new(1, -42, 0.5, -14)
-MinBtn.BackgroundColor3 = Color3.fromRGB(26, 34, 46)
-MinBtn.Font = Enum.Font.GothamBold
-MinBtn.Text = "—"
-MinBtn.TextColor3 = Color3.fromRGB(0, 235, 165)
-MinBtn.TextSize = 15
-MinBtn.ZIndex = 2
-MinBtn.Parent = TopBar
-addCorner(MinBtn, 8)
+MinBtn.Size = UDim2.fromOffset(32, 28); MinBtn.Position = UDim2.new(1, -40, 0.5, -14)
+MinBtn.BackgroundColor3 = Color3.fromRGB(26, 34, 46); MinBtn.Font = Enum.Font.GothamBold
+MinBtn.Text = "—"; MinBtn.TextColor3 = Color3.fromRGB(0, 235, 165); MinBtn.TextSize = 15
+MinBtn.ZIndex = 2; MinBtn.Parent = TopBar; addCorner(MinBtn, 8)
 
 local NavBar = Instance.new("Frame")
-NavBar.Size = UDim2.new(1, -24, 0, 34)
-NavBar.Position = UDim2.fromOffset(12, 54)
-NavBar.BackgroundColor3 = Color3.fromRGB(16, 22, 30)
-NavBar.BorderSizePixel = 0
-NavBar.ZIndex = 2
-NavBar.Parent = MainFrame
-addCorner(NavBar, 9)
-addStroke(NavBar, Color3.fromRGB(35, 50, 62), 1, 0.4)
+NavBar.Size = UDim2.new(1, -24, 0, 34); NavBar.Position = UDim2.fromOffset(12, 52)
+NavBar.BackgroundColor3 = Color3.fromRGB(16, 22, 30); NavBar.BorderSizePixel = 0; NavBar.ZIndex = 2; NavBar.Parent = MainFrame
+addCorner(NavBar, 9); addStroke(NavBar, Color3.fromRGB(35, 50, 62), 1, 0.4)
 
 local NavLayout = Instance.new("UIListLayout")
-NavLayout.FillDirection = Enum.FillDirection.Horizontal
-NavLayout.Padding = UDim.new(0, 6)
-NavLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-NavLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+NavLayout.FillDirection = Enum.FillDirection.Horizontal; NavLayout.Padding = UDim.new(0, 5)
+NavLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center; NavLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 NavLayout.Parent = NavBar
 
 local ContentHolder = Instance.new("Frame")
-ContentHolder.Size = UDim2.new(1, -24, 1, -104)
-ContentHolder.Position = UDim2.fromOffset(12, 94)
-ContentHolder.BackgroundTransparency = 1
-ContentHolder.ZIndex = 2
-ContentHolder.Parent = MainFrame
+ContentHolder.Size = UDim2.new(1, -24, 1, -100); ContentHolder.Position = UDim2.fromOffset(12, 92)
+ContentHolder.BackgroundTransparency = 1; ContentHolder.ZIndex = 2; ContentHolder.Parent = MainFrame
 
 local isMenuOpen = false
 local function setMenuVisible(show)
@@ -1013,16 +832,12 @@ local function setMenuVisible(show)
         MainFrame.Visible = true
         MainScale.Scale = BaseScale * 0.78
         TweenService:Create(MainScale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = BaseScale }):Play()
-        FloatingToggle.BackgroundColor3 = Color3.fromRGB(12, 16, 22)
-        FloatingToggle.TextColor3 = Color3.fromRGB(0, 235, 165)
+        FloatingToggle.BackgroundColor3 = Color3.fromRGB(12, 16, 22); FloatingToggle.TextColor3 = Color3.fromRGB(0, 235, 165)
     else
         local tw = TweenService:Create(MainScale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = BaseScale * 0.78 })
         tw:Play()
-        tw.Completed:Connect(function()
-            if not isMenuOpen then MainFrame.Visible = false end
-        end)
-        FloatingToggle.BackgroundColor3 = Color3.fromRGB(0, 195, 135)
-        FloatingToggle.TextColor3 = Color3.fromRGB(10, 14, 18)
+        tw.Completed:Connect(function() if not isMenuOpen then MainFrame.Visible = false end end)
+        FloatingToggle.BackgroundColor3 = Color3.fromRGB(0, 195, 135); FloatingToggle.TextColor3 = Color3.fromRGB(10, 14, 18)
     end
 end
 
@@ -1032,52 +847,33 @@ FloatingToggle.MouseButton1Click:Connect(function() setMenuVisible(not isMenuOpe
 -- Splash Intro Animation
 task.spawn(function()
     local splash = Instance.new("Frame")
-    splash.Size = UDim2.fromOffset(260, 74)
-    splash.AnchorPoint = Vector2.new(0.5, 0.5)
-    splash.Position = UDim2.new(0.5, 0, 0.5, 0)
-    splash.BackgroundColor3 = Color3.fromRGB(11, 15, 22)
-    splash.BackgroundTransparency = 1
-    splash.ZIndex = 20
-    splash.Parent = ScreenGui
-    addCorner(splash, 14)
-    addStroke(splash, Color3.fromRGB(0, 235, 165), 2, 0.2)
-
-    local sScale = Instance.new("UIScale")
-    sScale.Scale = 0.65
-    sScale.Parent = splash
-
+    splash.Size = UDim2.fromOffset(250, 70); splash.AnchorPoint = Vector2.new(0.5, 0.5)
+    splash.Position = UDim2.new(0.5, 0, 0.5, 0); splash.BackgroundColor3 = Color3.fromRGB(11, 15, 22)
+    splash.BackgroundTransparency = 1; splash.ZIndex = 20; splash.Parent = ScreenGui
+    addCorner(splash, 14); addStroke(splash, Color3.fromRGB(0, 235, 165), 2, 0.2)
+    local sScale = Instance.new("UIScale"); sScale.Scale = 0.65; sScale.Parent = splash
     local sText = Instance.new("TextLabel")
-    sText.Size = UDim2.fromScale(1, 1)
-    sText.BackgroundTransparency = 1
-    sText.Font = Enum.Font.GothamBlack
-    sText.Text = "VBL HUB v5"
-    sText.TextColor3 = Color3.fromRGB(0, 235, 165)
-    sText.TextSize = 24
-    sText.TextTransparency = 1
-    sText.ZIndex = 21
-    sText.Parent = splash
+    sText.Size = UDim2.fromScale(1, 1); sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
+    sText.Text = "VBL HUB v6"; sText.TextColor3 = Color3.fromRGB(0, 235, 165)
+    sText.TextSize = 24; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
 
-    TweenService:Create(splash, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.05 }):Play()
-    TweenService:Create(sText, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { TextTransparency = 0 }):Play()
-    TweenService:Create(sScale, TweenInfo.new(0.36, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
-    task.wait(0.8)
-
-    local outTw = TweenService:Create(splash, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { BackgroundTransparency = 1 })
-    TweenService:Create(sText, TweenInfo.new(0.22), { TextTransparency = 1 }):Play()
-    TweenService:Create(sScale, TweenInfo.new(0.22), { Scale = 1.15 }):Play()
-    outTw:Play()
-    outTw.Completed:Wait()
-    splash:Destroy()
+    TweenService:Create(splash, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.05 }):Play()
+    TweenService:Create(sText, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { TextTransparency = 0 }):Play()
+    TweenService:Create(sScale, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+    task.wait(0.75)
+    local outTw = TweenService:Create(splash, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { BackgroundTransparency = 1 })
+    TweenService:Create(sText, TweenInfo.new(0.2), { TextTransparency = 1 }):Play()
+    TweenService:Create(sScale, TweenInfo.new(0.2), { Scale = 1.15 }):Play()
+    outTw:Play(); outTw.Completed:Wait(); splash:Destroy()
     setMenuVisible(true)
 end)
 
 local Pages, TabButtons = {}, {}
-
 local function switchTab(name)
     for pageName, frame in pairs(Pages) do frame.Visible = (pageName == name) end
     for btnName, btn in pairs(TabButtons) do
         local active = (btnName == name)
-        TweenService:Create(btn, TweenInfo.new(0.16), {
+        TweenService:Create(btn, TweenInfo.new(0.15), {
             BackgroundColor3 = active and Color3.fromRGB(0, 200, 140) or Color3.fromRGB(22, 30, 40),
             TextColor3 = active and Color3.fromRGB(10, 14, 18) or Color3.fromRGB(175, 195, 205),
         }):Play()
@@ -1086,59 +882,34 @@ end
 
 local function createTab(name)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0.32, 0, 0, 26)
-    btn.BackgroundColor3 = Color3.fromRGB(22, 30, 40)
-    btn.Font = Enum.Font.GothamBold
-    btn.Text = name
-    btn.TextColor3 = Color3.fromRGB(175, 195, 205)
-    btn.TextSize = 12
-    btn.ZIndex = 2
-    btn.Parent = NavBar
-    addCorner(btn, 7)
+    btn.Size = UDim2.new(0.238, 0, 0, 26); btn.BackgroundColor3 = Color3.fromRGB(22, 30, 40)
+    btn.Font = Enum.Font.GothamBold; btn.Text = name; btn.TextColor3 = Color3.fromRGB(175, 195, 205)
+    btn.TextSize = 11; btn.ZIndex = 2; btn.Parent = NavBar; addCorner(btn, 7)
 
     local page = Instance.new("ScrollingFrame")
-    page.Size = UDim2.fromScale(1, 1)
-    page.BackgroundTransparency = 1
-    page.ScrollBarThickness = 4
-    page.CanvasSize = UDim2.new(0, 0, 0, 0)
-    page.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    page.Visible = false
-    page.ZIndex = 2
-    page.Parent = ContentHolder
+    page.Size = UDim2.fromScale(1, 1); page.BackgroundTransparency = 1; page.ScrollBarThickness = 4
+    page.CanvasSize = UDim2.new(0, 0, 0, 0); page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    page.Visible = false; page.ZIndex = 2; page.Parent = ContentHolder
 
-    TabButtons[name] = btn
-    Pages[name] = page
+    TabButtons[name] = btn; Pages[name] = page
     btn.MouseButton1Click:Connect(function() switchTab(name) end)
     return page
 end
 
 local function addToggleRow(parentPage, labelText, initial, callback)
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, -8, 0, 40)
-    row.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
-    row.BorderSizePixel = 0
-    row.Parent = parentPage
-    addCorner(row, 9)
-    addStroke(row, Color3.fromRGB(35, 52, 62), 1, 0.45)
+    row.Size = UDim2.new(1, -8, 0, 38); row.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
+    row.BorderSizePixel = 0; row.Parent = parentPage
+    addCorner(row, 9); addStroke(row, Color3.fromRGB(35, 52, 62), 1, 0.45)
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -90, 1, 0)
-    lbl.Position = UDim2.fromOffset(12, 0)
-    lbl.BackgroundTransparency = 1
-    lbl.Font = Enum.Font.GothamSemibold
-    lbl.Text = labelText
-    lbl.TextColor3 = Color3.fromRGB(230, 245, 242)
-    lbl.TextSize = 12
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.Parent = row
+    lbl.Size = UDim2.new(1, -88, 1, 0); lbl.Position = UDim2.fromOffset(12, 0)
+    lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.GothamSemibold; lbl.Text = labelText
+    lbl.TextColor3 = Color3.fromRGB(230, 245, 242); lbl.TextSize = 12; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
 
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.fromOffset(66, 26)
-    btn.Position = UDim2.new(1, -76, 0.5, -13)
-    btn.Font = Enum.Font.GothamBold
-    btn.TextSize = 11
-    btn.Parent = row
-    addCorner(btn, 7)
+    btn.Size = UDim2.fromOffset(64, 24); btn.Position = UDim2.new(1, -74, 0.5, -12)
+    btn.Font = Enum.Font.GothamBold; btn.TextSize = 11; btn.Parent = row; addCorner(btn, 7)
 
     local value = initial
     local function refresh()
@@ -1147,50 +918,29 @@ local function addToggleRow(parentPage, labelText, initial, callback)
         btn.TextColor3 = value and Color3.fromRGB(10, 14, 18) or Color3.fromRGB(210, 225, 230)
     end
     refresh()
-
-    btn.MouseButton1Click:Connect(function()
-        value = not value
-        refresh()
-        callback(value)
-    end)
-
+    btn.MouseButton1Click:Connect(function() value = not value; refresh(); callback(value) end)
     return function(newVal) value = newVal; refresh() end
 end
 
 local function addSliderRow(parentPage, labelText, minVal, maxVal, initialVal, callback)
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, -8, 0, 50)
-    row.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
-    row.BorderSizePixel = 0
-    row.Parent = parentPage
-    addCorner(row, 9)
-    addStroke(row, Color3.fromRGB(35, 52, 62), 1, 0.45)
+    row.Size = UDim2.new(1, -8, 0, 48); row.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
+    row.BorderSizePixel = 0; row.Parent = parentPage
+    addCorner(row, 9); addStroke(row, Color3.fromRGB(35, 52, 62), 1, 0.45)
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -24, 0, 20)
-    lbl.Position = UDim2.fromOffset(12, 4)
-    lbl.BackgroundTransparency = 1
-    lbl.Font = Enum.Font.GothamSemibold
+    lbl.Size = UDim2.new(1, -24, 0, 18); lbl.Position = UDim2.fromOffset(12, 4)
+    lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.GothamSemibold
     lbl.Text = string.format("%s: %d", labelText, initialVal)
-    lbl.TextColor3 = Color3.fromRGB(230, 245, 242)
-    lbl.TextSize = 12
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.Parent = row
+    lbl.TextColor3 = Color3.fromRGB(230, 245, 242); lbl.TextSize = 12; lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
 
     local track = Instance.new("Frame")
-    track.Size = UDim2.new(1, -24, 0, 12)
-    track.Position = UDim2.fromOffset(12, 29)
-    track.BackgroundColor3 = Color3.fromRGB(28, 38, 48)
-    track.BorderSizePixel = 0
-    track.Parent = row
-    addCorner(track, 6)
+    track.Size = UDim2.new(1, -24, 0, 12); track.Position = UDim2.fromOffset(12, 27)
+    track.BackgroundColor3 = Color3.fromRGB(28, 38, 48); track.BorderSizePixel = 0; track.Parent = row; addCorner(track, 6)
 
     local fill = Instance.new("Frame")
     fill.Size = UDim2.fromScale((initialVal - minVal) / (maxVal - minVal), 1)
-    fill.BackgroundColor3 = Color3.fromRGB(0, 215, 150)
-    fill.BorderSizePixel = 0
-    fill.Parent = track
-    addCorner(fill, 6)
+    fill.BackgroundColor3 = Color3.fromRGB(0, 215, 150); fill.BorderSizePixel = 0; fill.Parent = track; addCorner(fill, 6)
 
     local sliding = false
     local function updateFromX(x)
@@ -1200,11 +950,9 @@ local function addSliderRow(parentPage, labelText, minVal, maxVal, initialVal, c
         lbl.Text = string.format("%s: %d", labelText, val)
         callback(val)
     end
-
     track.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            sliding = true
-            updateFromX(input.Position.X)
+            sliding = true; updateFromX(input.Position.X)
         end
     end)
     UserInputService.InputChanged:Connect(function(input)
@@ -1213,104 +961,64 @@ local function addSliderRow(parentPage, labelText, minVal, maxVal, initialVal, c
         end
     end)
     UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            sliding = false
-        end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then sliding = false end
     end)
 end
 
 ---------------------------------------------------------------------
--- Page 1: Balls & Score Effects Catalog (Dedicated VBL Scanner!)
+-- Tab 1: Balls & FX
 ---------------------------------------------------------------------
-local CatalogPage = createTab("Balls & Effects")
+local CatalogPage = createTab("Balls & FX")
 
 local SearchBox = Instance.new("TextBox")
-SearchBox.Size = UDim2.new(1, -196, 0, 30)
-SearchBox.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
-SearchBox.PlaceholderText = "Search Ball Skins, Score FX..."
-SearchBox.PlaceholderColor3 = Color3.fromRGB(115, 135, 145)
-SearchBox.Text = ""
-SearchBox.TextColor3 = Color3.fromRGB(235, 250, 245)
-SearchBox.Font = Enum.Font.Gotham
-SearchBox.TextSize = 12
-SearchBox.ClearTextOnFocus = false
-SearchBox.Parent = CatalogPage
-addCorner(SearchBox, 8)
-addStroke(SearchBox, Color3.fromRGB(38, 56, 66), 1, 0.4)
+SearchBox.Size = UDim2.new(1, -196, 0, 30); SearchBox.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
+SearchBox.PlaceholderText = "Search Ball Skins, Score FX..."; SearchBox.PlaceholderColor3 = Color3.fromRGB(115, 135, 145)
+SearchBox.Text = ""; SearchBox.TextColor3 = Color3.fromRGB(235, 250, 245); SearchBox.Font = Enum.Font.Gotham
+SearchBox.TextSize = 12; SearchBox.ClearTextOnFocus = false; SearchBox.Parent = CatalogPage
+addCorner(SearchBox, 8); addStroke(SearchBox, Color3.fromRGB(38, 56, 66), 1, 0.4)
 
 local ScanBtn = Instance.new("TextButton")
-ScanBtn.Size = UDim2.fromOffset(92, 30)
-ScanBtn.Position = UDim2.new(1, -188, 0, 0)
-ScanBtn.BackgroundColor3 = Color3.fromRGB(0, 175, 225)
-ScanBtn.Font = Enum.Font.GothamBold
-ScanBtn.Text = "Scan VBL FX"
-ScanBtn.TextColor3 = Color3.fromRGB(10, 14, 18)
-ScanBtn.TextSize = 11
-ScanBtn.Parent = CatalogPage
-addCorner(ScanBtn, 8)
+ScanBtn.Size = UDim2.fromOffset(92, 30); ScanBtn.Position = UDim2.new(1, -188, 0, 0)
+ScanBtn.BackgroundColor3 = Color3.fromRGB(0, 175, 225); ScanBtn.Font = Enum.Font.GothamBold
+ScanBtn.Text = "Scan VBL FX"; ScanBtn.TextColor3 = Color3.fromRGB(10, 14, 18); ScanBtn.TextSize = 11
+ScanBtn.Parent = CatalogPage; addCorner(ScanBtn, 8)
 
 local ResetAllBtn = Instance.new("TextButton")
-ResetAllBtn.Size = UDim2.fromOffset(84, 30)
-ResetAllBtn.Position = UDim2.new(1, -90, 0, 0)
-ResetAllBtn.BackgroundColor3 = Color3.fromRGB(205, 58, 72)
-ResetAllBtn.Font = Enum.Font.GothamBold
-ResetAllBtn.Text = "Reset All"
-ResetAllBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-ResetAllBtn.TextSize = 11
-ResetAllBtn.Parent = CatalogPage
-addCorner(ResetAllBtn, 8)
+ResetAllBtn.Size = UDim2.fromOffset(84, 30); ResetAllBtn.Position = UDim2.new(1, -90, 0, 0)
+ResetAllBtn.BackgroundColor3 = Color3.fromRGB(205, 58, 72); ResetAllBtn.Font = Enum.Font.GothamBold
+ResetAllBtn.Text = "Reset All"; ResetAllBtn.TextColor3 = Color3.fromRGB(255, 255, 255); ResetAllBtn.TextSize = 11
+ResetAllBtn.Parent = CatalogPage; addCorner(ResetAllBtn, 8)
 ResetAllBtn.MouseButton1Click:Connect(clearAllVisuals)
 
 local FilterBar = Instance.new("ScrollingFrame")
-FilterBar.Size = UDim2.new(1, -8, 0, 30)
-FilterBar.Position = UDim2.fromOffset(0, 36)
-FilterBar.BackgroundTransparency = 1
-FilterBar.ScrollBarThickness = 0
-FilterBar.AutomaticCanvasSize = Enum.AutomaticSize.X
-FilterBar.CanvasSize = UDim2.new(0, 0, 0, 0)
-FilterBar.Parent = CatalogPage
-
+FilterBar.Size = UDim2.new(1, -8, 0, 30); FilterBar.Position = UDim2.fromOffset(0, 36)
+FilterBar.BackgroundTransparency = 1; FilterBar.ScrollBarThickness = 0
+FilterBar.AutomaticCanvasSize = Enum.AutomaticSize.X; FilterBar.CanvasSize = UDim2.new(0, 0, 0, 0); FilterBar.Parent = CatalogPage
 local FilterLayout = Instance.new("UIListLayout")
-FilterLayout.FillDirection = Enum.FillDirection.Horizontal
-FilterLayout.Padding = UDim.new(0, 5)
-FilterLayout.Parent = FilterBar
+FilterLayout.FillDirection = Enum.FillDirection.Horizontal; FilterLayout.Padding = UDim.new(0, 5); FilterLayout.Parent = FilterBar
 
 local GridHolder = Instance.new("Frame")
-GridHolder.Size = UDim2.new(1, 0, 0, 0)
-GridHolder.Position = UDim2.fromOffset(0, 72)
-GridHolder.AutomaticSize = Enum.AutomaticSize.Y
-GridHolder.BackgroundTransparency = 1
-GridHolder.Parent = CatalogPage
-
+GridHolder.Size = UDim2.new(1, 0, 0, 0); GridHolder.Position = UDim2.fromOffset(0, 72)
+GridHolder.AutomaticSize = Enum.AutomaticSize.Y; GridHolder.BackgroundTransparency = 1; GridHolder.Parent = CatalogPage
 local CatalogGrid = Instance.new("UIGridLayout")
-CatalogGrid.CellSize = UDim2.fromOffset(170, 96)
-CatalogGrid.CellPadding = UDim2.fromOffset(8, 8)
-CatalogGrid.Parent = GridHolder
+CatalogGrid.CellSize = UDim2.fromOffset(170, 94); CatalogGrid.CellPadding = UDim2.fromOffset(8, 8); CatalogGrid.Parent = GridHolder
 
-local CatalogCards = {}
-local ActiveFilter = "All"
-
+local CatalogCards, FilterButtons, ActiveFilter = {}, {}, "All"
 local function refreshCatalogVisibility()
     local q = string.lower(SearchBox.Text)
     for _, entry in ipairs(CatalogCards) do
-        local matchFilter = (ActiveFilter == "All" or entry.Category == ActiveFilter)
-        local matchSearch = (q == "" or string.find(entry.SearchText, q, 1, true) ~= nil)
-        entry.Frame.Visible = (matchFilter and matchSearch)
+        entry.Frame.Visible = (ActiveFilter == "All" or entry.Category == ActiveFilter)
+            and (q == "" or string.find(entry.SearchText, q, 1, true) ~= nil)
     end
 end
 
-local FilterButtons = {}
 local function createFilterPill(label, catKey)
     local pill = Instance.new("TextButton")
     pill.Size = UDim2.fromOffset(72, 26)
     pill.BackgroundColor3 = (catKey == "All") and Color3.fromRGB(0, 200, 140) or Color3.fromRGB(22, 30, 40)
-    pill.Font = Enum.Font.GothamBold
-    pill.Text = label
+    pill.Font = Enum.Font.GothamBold; pill.Text = label
     pill.TextColor3 = (catKey == "All") and Color3.fromRGB(10, 14, 18) or Color3.fromRGB(190, 210, 220)
-    pill.TextSize = 11
-    pill.Parent = FilterBar
-    addCorner(pill, 7)
-
+    pill.TextSize = 11; pill.Parent = FilterBar; addCorner(pill, 7)
     FilterButtons[catKey] = pill
     pill.MouseButton1Click:Connect(function()
         ActiveFilter = catKey
@@ -1333,128 +1041,73 @@ createFilterPill("Trails", "Trail")
 
 local function addCatalogCard(item)
     local card = Instance.new("Frame")
-    card.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
-    card.BorderSizePixel = 0
-    card.Parent = GridHolder
-    addCorner(card, 10)
-    addStroke(card, item.Primary or Color3.fromRGB(0, 225, 165), 1, 0.45)
+    card.BackgroundColor3 = Color3.fromRGB(17, 23, 32); card.BorderSizePixel = 0; card.Parent = GridHolder
+    addCorner(card, 10); addStroke(card, item.Primary or Color3.fromRGB(0, 225, 165), 1, 0.45)
 
     local swatch = Instance.new("Frame")
-    swatch.Size = UDim2.fromOffset(7, 74)
-    swatch.Position = UDim2.fromOffset(8, 11)
-    swatch.BackgroundColor3 = item.Primary or Color3.fromRGB(0, 225, 165)
-    swatch.BorderSizePixel = 0
-    swatch.Parent = card
-    addCorner(swatch, 4)
+    swatch.Size = UDim2.fromOffset(7, 72); swatch.Position = UDim2.fromOffset(8, 11)
+    swatch.BackgroundColor3 = item.Primary or Color3.fromRGB(0, 225, 165); swatch.BorderSizePixel = 0; swatch.Parent = card; addCorner(swatch, 4)
 
     local nameLbl = Instance.new("TextLabel")
-    nameLbl.Size = UDim2.new(1, -24, 0, 18)
-    nameLbl.Position = UDim2.fromOffset(21, 10)
-    nameLbl.BackgroundTransparency = 1
-    nameLbl.Font = Enum.Font.GothamBold
-    nameLbl.Text = item.Name
-    nameLbl.TextColor3 = Color3.fromRGB(238, 250, 246)
-    nameLbl.TextSize = 12
-    nameLbl.TextXAlignment = Enum.TextXAlignment.Left
-    nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
-    nameLbl.Parent = card
+    nameLbl.Size = UDim2.new(1, -24, 0, 18); nameLbl.Position = UDim2.fromOffset(21, 9)
+    nameLbl.BackgroundTransparency = 1; nameLbl.Font = Enum.Font.GothamBold; nameLbl.Text = item.Name
+    nameLbl.TextColor3 = Color3.fromRGB(238, 250, 246); nameLbl.TextSize = 12
+    nameLbl.TextXAlignment = Enum.TextXAlignment.Left; nameLbl.TextTruncate = Enum.TextTruncate.AtEnd; nameLbl.Parent = card
 
     local subLbl = Instance.new("TextLabel")
-    subLbl.Size = UDim2.new(1, -24, 0, 15)
-    subLbl.Position = UDim2.fromOffset(21, 29)
-    subLbl.BackgroundTransparency = 1
-    subLbl.Font = Enum.Font.Gotham
+    subLbl.Size = UDim2.new(1, -24, 0, 14); subLbl.Position = UDim2.fromOffset(21, 28)
+    subLbl.BackgroundTransparency = 1; subLbl.Font = Enum.Font.Gotham
     subLbl.Text = item.Category .. " • " .. (item.Rarity or "VBL")
-    subLbl.TextColor3 = Color3.fromRGB(145, 168, 178)
-    subLbl.TextSize = 10
-    subLbl.TextXAlignment = Enum.TextXAlignment.Left
-    subLbl.Parent = card
+    subLbl.TextColor3 = Color3.fromRGB(145, 168, 178); subLbl.TextSize = 10; subLbl.TextXAlignment = Enum.TextXAlignment.Left; subLbl.Parent = card
 
     local applyBtn = Instance.new("TextButton")
-    applyBtn.Size = UDim2.new(1, -28, 0, 25)
-    applyBtn.Position = UDim2.fromOffset(21, 60)
-    applyBtn.BackgroundColor3 = Color3.fromRGB(0, 185, 130)
-    applyBtn.Font = Enum.Font.GothamBold
+    applyBtn.Size = UDim2.new(1, -28, 0, 24); applyBtn.Position = UDim2.fromOffset(21, 58)
+    applyBtn.BackgroundColor3 = Color3.fromRGB(0, 185, 130); applyBtn.Font = Enum.Font.GothamBold
     applyBtn.Text = (item.Category == "ScoreFX") and "Equip & Test" or "Equip"
-    applyBtn.TextColor3 = Color3.fromRGB(10, 14, 18)
-    applyBtn.TextSize = 11
-    applyBtn.Parent = card
-    addCorner(applyBtn, 6)
+    applyBtn.TextColor3 = Color3.fromRGB(10, 14, 18); applyBtn.TextSize = 11; applyBtn.Parent = card; addCorner(applyBtn, 6)
 
     applyBtn.MouseButton1Click:Connect(function()
         applyCatalogItem(item)
         applyBtn.Text = "Applied ✓"
         task.delay(0.9, function()
-            if applyBtn and applyBtn.Parent then
-                applyBtn.Text = (item.Category == "ScoreFX") and "Equip & Test" or "Equip"
-            end
+            if applyBtn and applyBtn.Parent then applyBtn.Text = (item.Category == "ScoreFX") and "Equip & Test" or "Equip" end
         end)
     end)
 
-    table.insert(CatalogCards, {
-        Frame = card,
-        Category = item.Category,
-        SearchText = string.lower(item.Name .. " " .. item.Category .. " " .. (item.Rarity or "")),
-    })
+    table.insert(CatalogCards, { Frame = card, Category = item.Category, SearchText = string.lower(item.Name .. " " .. item.Category .. " " .. (item.Rarity or "")) })
 end
 
-for _, item in ipairs(CatalogItems) do
-    addCatalogCard(item)
-end
+for _, item in ipairs(CatalogItems) do addCatalogCard(item) end
 
--- Dedicated Volleyball Legends Folder Scanner (Balls, ScoreEffects, Effects, Skins)
 local scannedKeys = {}
 local function scanVBLFolders()
     local foundBalls, foundEffects = 0, 0
-
-    local ballFolderNames = { "Balls", "BallSkins", "Volleyballs", "Skins" }
-    for _, fname in ipairs(ballFolderNames) do
+    for _, fname in ipairs({ "Balls", "BallSkins", "Volleyballs", "Skins" }) do
         local folder = ReplicatedStorage:FindFirstChild(fname, true)
         if folder then
             for _, child in ipairs(folder:GetChildren()) do
                 local key = "ball_" .. child.Name
                 if not scannedKeys[key] and (child:IsA("Model") or child:IsA("BasePart") or child:IsA("MeshPart") or child:IsA("Trail")) then
-                    scannedKeys[key] = true
-                    foundBalls += 1
-                    addCatalogCard({
-                        Id = key,
-                        Name = child.Name,
-                        Category = "BallSkin",
-                        Rarity = fname,
-                        Primary = Color3.fromRGB(0, 200, 255),
-                        Template = child,
-                    })
+                    scannedKeys[key] = true; foundBalls += 1
+                    addCatalogCard({ Id = key, Name = child.Name, Category = "BallSkin", Rarity = fname, Primary = Color3.fromRGB(0, 200, 255), Template = child })
                 end
             end
         end
     end
-
-    local scoreFolderNames = { "ScoreEffects", "GoalEffects", "Effects", "VFX" }
-    for _, fname in ipairs(scoreFolderNames) do
+    for _, fname in ipairs({ "ScoreEffects", "GoalEffects", "Effects", "VFX" }) do
         local folder = ReplicatedStorage:FindFirstChild(fname, true)
         if folder then
             for _, child in ipairs(folder:GetChildren()) do
                 local key = "score_" .. child.Name
                 if not scannedKeys[key] and (child:IsA("Model") or child:IsA("BasePart") or child:IsA("ParticleEmitter") or child:IsA("Attachment") or child:IsA("Folder")) then
-                    scannedKeys[key] = true
-                    foundEffects += 1
-                    addCatalogCard({
-                        Id = key,
-                        Name = child.Name,
-                        Category = "ScoreFX",
-                        Rarity = fname,
-                        Primary = Color3.fromRGB(255, 175, 55),
-                        Template = child,
-                    })
+                    scannedKeys[key] = true; foundEffects += 1
+                    addCatalogCard({ Id = key, Name = child.Name, Category = "ScoreFX", Rarity = fname, Primary = Color3.fromRGB(255, 175, 55), Template = child })
                 end
             end
         end
     end
-
     ScanBtn.Text = string.format("B:%d FX:%d", foundBalls, foundEffects)
-    task.delay(2.0, function()
-        if ScanBtn and ScanBtn.Parent then ScanBtn.Text = "Scan VBL FX" end
-    end)
+    task.delay(2.0, function() if ScanBtn and ScanBtn.Parent then ScanBtn.Text = "Scan VBL FX" end end)
     refreshCatalogVisibility()
 end
 
@@ -1463,170 +1116,105 @@ task.spawn(scanVBLFolders)
 SearchBox:GetPropertyChangedSignal("Text"):Connect(refreshCatalogVisibility)
 
 ---------------------------------------------------------------------
--- Page 2: Smart Aim & Predictor
+-- Tab 2: Auto & Aim (Delta-Style Auto Receive, Auto Jump, Smart Corner)
 ---------------------------------------------------------------------
-local CornerPage = createTab("Smart Aim")
-local CornerLayout = Instance.new("UIListLayout")
-CornerLayout.Padding = UDim.new(0, 8)
-CornerLayout.Parent = CornerPage
+local AutoPage = createTab("Auto & Aim")
+local AutoLayout = Instance.new("UIListLayout"); AutoLayout.Padding = UDim.new(0, 7); AutoLayout.Parent = AutoPage
 
-addToggleRow(CornerPage, "Ball Landing Predictor (Floor Ring)", State.LandingPredictorEnabled, function(v)
-    State.LandingPredictorEnabled = v
-end)
-
-local setAutoCornerUI = addToggleRow(CornerPage, "Smart Enemy Corner (Key: G)", State.AutoCornerEnabled, function(v)
-    State.AutoCornerEnabled = v
-    MarkersDirty = true
-end)
-
-local setAutoSetUI = addToggleRow(CornerPage, "Auto Set Teammate (Key: F)", State.AutoSetEnabled, function(v)
-    State.AutoSetEnabled = v
-end)
-
-addToggleRow(CornerPage, "Free Camera (Face Only on Jump/Ball)", State.AutoFaceOnHitOnly, function(v)
-    State.AutoFaceOnHitOnly = v
-end)
-
-addToggleRow(CornerPage, "Show Court Markers (Green=Enemy)", State.ShowCourtBounds, function(v)
-    State.ShowCourtBounds = v
-    MarkersDirty = true
-end)
+addToggleRow(AutoPage, "Auto Move to Ball (Auto Receive)", State.AutoReceiveEnabled, function(v) State.AutoReceiveEnabled = v end)
+addToggleRow(AutoPage, "Auto Jump (Spike Timing)", State.AutoJumpEnabled, function(v) State.AutoJumpEnabled = v end)
+local setAutoCornerUI = addToggleRow(AutoPage, "Smart Enemy Corner (Key: G)", State.AutoCornerEnabled, function(v) State.AutoCornerEnabled = v; MarkersDirty = true end)
+local setAutoSetUI = addToggleRow(AutoPage, "Auto Set Teammate (Key: F)", State.AutoSetEnabled, function(v) State.AutoSetEnabled = v end)
+addToggleRow(AutoPage, "Free Camera (Face Only on Jump/Ball)", State.AutoFaceOnHitOnly, function(v) State.AutoFaceOnHitOnly = v end)
 
 do
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, -8, 0, 40)
-    row.BackgroundColor3 = Color3.fromRGB(17, 23, 32)
-    row.BorderSizePixel = 0
-    row.Parent = CornerPage
-    addCorner(row, 9)
-    addStroke(row, Color3.fromRGB(35, 52, 62), 1, 0.45)
-
+    row.Size = UDim2.new(1, -8, 0, 38); row.BackgroundColor3 = Color3.fromRGB(17, 23, 32); row.BorderSizePixel = 0; row.Parent = AutoPage
+    addCorner(row, 9); addStroke(row, Color3.fromRGB(35, 52, 62), 1, 0.45)
     local modes = { "Auto Smart", "Enemy Far", "Enemy Left", "Enemy Right", "Enemy Field" }
     local modeIdx = 1
 
     local modeBtn = Instance.new("TextButton")
-    modeBtn.Size = UDim2.new(0.58, -8, 0, 26)
-    modeBtn.Position = UDim2.fromOffset(8, 7)
-    modeBtn.BackgroundColor3 = Color3.fromRGB(0, 195, 135)
-    modeBtn.Font = Enum.Font.GothamBold
-    modeBtn.Text = "Mode: " .. State.CornerMode
-    modeBtn.TextColor3 = Color3.fromRGB(10, 14, 18)
-    modeBtn.TextSize = 11
-    modeBtn.Parent = row
-    addCorner(modeBtn, 7)
+    modeBtn.Size = UDim2.new(0.58, -8, 0, 24); modeBtn.Position = UDim2.fromOffset(8, 7)
+    modeBtn.BackgroundColor3 = Color3.fromRGB(0, 195, 135); modeBtn.Font = Enum.Font.GothamBold
+    modeBtn.Text = "Mode: " .. State.CornerMode; modeBtn.TextColor3 = Color3.fromRGB(10, 14, 18); modeBtn.TextSize = 11; modeBtn.Parent = row; addCorner(modeBtn, 7)
 
     local axisBtn = Instance.new("TextButton")
-    axisBtn.Size = UDim2.new(0.42, -10, 0, 26)
-    axisBtn.Position = UDim2.new(0.58, 2, 0, 7)
-    axisBtn.BackgroundColor3 = Color3.fromRGB(0, 155, 215)
-    axisBtn.Font = Enum.Font.GothamBold
-    axisBtn.Text = "Net Axis: " .. State.SplitAxis
-    axisBtn.TextColor3 = Color3.fromRGB(10, 14, 18)
-    axisBtn.TextSize = 11
-    axisBtn.Parent = row
-    addCorner(axisBtn, 7)
+    axisBtn.Size = UDim2.new(0.42, -10, 0, 24); axisBtn.Position = UDim2.new(0.58, 2, 0, 7)
+    axisBtn.BackgroundColor3 = Color3.fromRGB(0, 155, 215); axisBtn.Font = Enum.Font.GothamBold
+    axisBtn.Text = "Net Axis: " .. State.SplitAxis; axisBtn.TextColor3 = Color3.fromRGB(10, 14, 18); axisBtn.TextSize = 11; axisBtn.Parent = row; addCorner(axisBtn, 7)
 
-    modeBtn.MouseButton1Click:Connect(function()
-        modeIdx = (modeIdx % #modes) + 1
-        State.CornerMode = modes[modeIdx]
-        modeBtn.Text = "Mode: " .. State.CornerMode
-    end)
-
-    axisBtn.MouseButton1Click:Connect(function()
-        State.SplitAxis = (State.SplitAxis == "Z") and "X" or "Z"
-        axisBtn.Text = "Net Axis: " .. State.SplitAxis
-        MarkersDirty = true
-    end)
+    modeBtn.MouseButton1Click:Connect(function() modeIdx = (modeIdx % #modes) + 1; State.CornerMode = modes[modeIdx]; modeBtn.Text = "Mode: " .. State.CornerMode end)
+    axisBtn.MouseButton1Click:Connect(function() State.SplitAxis = (State.SplitAxis == "Z") and "X" or "Z"; axisBtn.Text = "Net Axis: " .. State.SplitAxis; MarkersDirty = true end)
 end
 
 do
-    local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, -8, 0, 36)
-    row.BackgroundTransparency = 1
-    row.Parent = CornerPage
-
+    local row = Instance.new("Frame"); row.Size = UDim2.new(1, -8, 0, 34); row.BackgroundTransparency = 1; row.Parent = AutoPage
     local setBtn = Instance.new("TextButton")
-    setBtn.Size = UDim2.new(0.5, -4, 1, 0)
-    setBtn.BackgroundColor3 = Color3.fromRGB(0, 175, 130)
-    setBtn.Font = Enum.Font.GothamBold
-    setBtn.Text = "Set Net Center = Me"
-    setBtn.TextColor3 = Color3.fromRGB(10, 14, 18)
-    setBtn.TextSize = 11
-    setBtn.Parent = row
-    addCorner(setBtn, 8)
-
+    setBtn.Size = UDim2.new(0.5, -4, 1, 0); setBtn.BackgroundColor3 = Color3.fromRGB(0, 175, 130); setBtn.Font = Enum.Font.GothamBold
+    setBtn.Text = "Set Net Center = Me"; setBtn.TextColor3 = Color3.fromRGB(10, 14, 18); setBtn.TextSize = 11; setBtn.Parent = row; addCorner(setBtn, 8)
     local detectBtn = Instance.new("TextButton")
-    detectBtn.Size = UDim2.new(0.5, -4, 1, 0)
-    detectBtn.Position = UDim2.new(0.5, 4, 0, 0)
-    detectBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 210)
-    detectBtn.Font = Enum.Font.GothamBold
-    detectBtn.Text = "Auto-Detect Court"
-    detectBtn.TextColor3 = Color3.fromRGB(10, 14, 18)
-    detectBtn.TextSize = 11
-    detectBtn.Parent = row
-    addCorner(detectBtn, 8)
+    detectBtn.Size = UDim2.new(0.5, -4, 1, 0); detectBtn.Position = UDim2.new(0.5, 4, 0, 0); detectBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 210); detectBtn.Font = Enum.Font.GothamBold
+    detectBtn.Text = "Auto-Detect Court"; detectBtn.TextColor3 = Color3.fromRGB(10, 14, 18); detectBtn.TextSize = 11; detectBtn.Parent = row; addCorner(detectBtn, 8)
 
     setBtn.MouseButton1Click:Connect(function()
         local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-        if root then
-            State.FieldCenter = root.Position
-            State.FloorY = root.Position.Y - 3
-            MarkersDirty = true
-            setBtn.Text = "Net Center Saved ✓"
-            task.delay(1.2, function()
-                if setBtn and setBtn.Parent then setBtn.Text = "Set Net Center = Me" end
-            end)
-        end
+        if root then State.FieldCenter = root.Position; State.FloorY = root.Position.Y - 3; MarkersDirty = true; setBtn.Text = "Saved ✓"; task.delay(1.1, function() if setBtn.Parent then setBtn.Text = "Set Net Center = Me" end end) end
     end)
-
     detectBtn.MouseButton1Click:Connect(function()
         local found, name = detectCourtInWorkspace()
-        detectBtn.Text = found and ("Found: " .. name) or "Not Found (Use Manual)"
-        task.delay(1.5, function()
-            if detectBtn and detectBtn.Parent then detectBtn.Text = "Auto-Detect Court" end
-        end)
+        detectBtn.Text = found and ("Found: " .. name) or "Not Found"
+        task.delay(1.4, function() if detectBtn.Parent then detectBtn.Text = "Auto-Detect Court" end end)
     end)
 end
 
-addSliderRow(CornerPage, "Hit Trigger Range", 8, 35, State.HitRange, function(v) State.HitRange = v end)
-addSliderRow(CornerPage, "Court Width", 20, 140, State.FieldWidth, function(v) State.FieldWidth = v; MarkersDirty = true end)
-addSliderRow(CornerPage, "Court Length", 20, 180, State.FieldLength, function(v) State.FieldLength = v; MarkersDirty = true end)
+addSliderRow(AutoPage, "Hit Trigger Range", 8, 35, State.HitRange, function(v) State.HitRange = v end)
+addSliderRow(AutoPage, "Court Width", 20, 140, State.FieldWidth, function(v) State.FieldWidth = v; MarkersDirty = true end)
+addSliderRow(AutoPage, "Court Length", 20, 180, State.FieldLength, function(v) State.FieldLength = v; MarkersDirty = true end)
 
 ---------------------------------------------------------------------
--- Page 3: Hitbox & Safe Guard
+-- Tab 3: ESP & Hitbox
 ---------------------------------------------------------------------
-local HitboxPage = createTab("Hitbox & Safe")
-local HitboxLayout = Instance.new("UIListLayout")
-HitboxLayout.Padding = UDim.new(0, 8)
-HitboxLayout.Parent = HitboxPage
+local EspPage = createTab("ESP & Hitbox")
+local EspLayout = Instance.new("UIListLayout"); EspLayout.Padding = UDim.new(0, 7); EspLayout.Parent = EspPage
 
-addToggleRow(HitboxPage, "Ball Hitbox Expander (Low-Lag)", State.HitboxEnabled, function(v)
-    State.HitboxEnabled = v
-    syncBallHitboxesNow()
-end)
-
-addSliderRow(HitboxPage, "Ball Hitbox Size", 4, 24, State.HitboxSize, function(v)
-    State.HitboxSize = v
-    refreshExistingBoxProps()
-end)
-
-addSliderRow(HitboxPage, "Hitbox Transparency (%)", 35, 95, math.floor(State.HitboxTransparency * 100), function(v)
-    State.HitboxTransparency = v / 100
-    refreshExistingBoxProps()
-end)
-
-addToggleRow(HitboxPage, "Smooth Aim Guard (Anti-Snap)", State.SmoothAimGuard, function(v) State.SmoothAimGuard = v end)
-addToggleRow(HitboxPage, "Safe Hitbox Cap (Max 16)", State.SafeHitboxCap, function(v)
-    State.SafeHitboxCap = v
-    refreshExistingBoxProps()
-end)
-addToggleRow(HitboxPage, "Player Reach Sphere (Visual)", State.ReachSphereEnabled, function(v) State.ReachSphereEnabled = v end)
-addSliderRow(HitboxPage, "Reach Sphere Radius", 5, 22, State.ReachRadius, function(v) State.ReachRadius = v end)
+addToggleRow(EspPage, "Ball Landing Ring (Floor)", State.LandingPredictorEnabled, function(v) State.LandingPredictorEnabled = v end)
+addToggleRow(EspPage, "Ball Trajectory Arc Line (ESP)", State.TrajectoryLineEnabled, function(v) State.TrajectoryLineEnabled = v; if not v then clearArcSegments() end end)
+addToggleRow(EspPage, "Ball Hitbox Expander (Low-Lag)", State.HitboxEnabled, function(v) State.HitboxEnabled = v; syncBallHitboxesNow() end)
+addSliderRow(EspPage, "Ball Hitbox Size", 4, 24, State.HitboxSize, function(v) State.HitboxSize = v; refreshExistingBoxProps() end)
+addSliderRow(EspPage, "Hitbox Transparency (%)", 35, 95, math.floor(State.HitboxTransparency * 100), function(v) State.HitboxTransparency = v / 100; refreshExistingBoxProps() end)
+addToggleRow(EspPage, "Player Reach Sphere (Visual)", State.ReachSphereEnabled, function(v) State.ReachSphereEnabled = v end)
+addSliderRow(EspPage, "Reach Sphere Radius", 5, 22, State.ReachRadius, function(v) State.ReachRadius = v end)
 
 ---------------------------------------------------------------------
--- Single Shared RenderStepped Loop (Zero-Lag + Ball Landing Predictor)
+-- Tab 4: Movement & Safe Guard
+---------------------------------------------------------------------
+local MovePage = createTab("Movement")
+local MoveLayout = Instance.new("UIListLayout"); MoveLayout.Padding = UDim.new(0, 7); MoveLayout.Parent = MovePage
+
+addToggleRow(MovePage, "Custom WalkSpeed", State.CustomSpeedEnabled, function(v)
+    State.CustomSpeedEnabled = v
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if hum and not v then hum.WalkSpeed = DefaultWalkSpeed end
+end)
+addSliderRow(MovePage, "WalkSpeed Value", 16, 45, State.WalkSpeed, function(v) State.WalkSpeed = v end)
+
+addToggleRow(MovePage, "Custom JumpPower", State.CustomJumpEnabled, function(v)
+    State.CustomJumpEnabled = v
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if hum and not v then hum.JumpPower = DefaultJumpPower end
+end)
+addSliderRow(MovePage, "JumpPower Value", 50, 120, State.JumpPower, function(v) State.JumpPower = v end)
+
+addToggleRow(MovePage, "Smooth Aim Guard (Anti-Snap)", State.SmoothAimGuard, function(v) State.SmoothAimGuard = v end)
+addToggleRow(MovePage, "Safe Hitbox Cap (Max 16)", State.SafeHitboxCap, function(v) State.SafeHitboxCap = v; refreshExistingBoxProps() end)
+addToggleRow(MovePage, "Show Court Markers", State.ShowCourtBounds, function(v) State.ShowCourtBounds = v; MarkersDirty = true end)
+
+---------------------------------------------------------------------
+-- Single Shared RenderStepped Loop
 ---------------------------------------------------------------------
 local lastSideSign = 0
+local lastJumpTime = 0
 
 RunService.RenderStepped:Connect(function()
     if State.HitboxEnabled then
@@ -1643,63 +1231,80 @@ RunService.RenderStepped:Connect(function()
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not root then return end
+    if not root or not hum then return end
 
-    -- 1. Physics Ball Landing Predictor
-    local closestBall, closestBallDist = getClosestBall(root.Position)
-    if State.LandingPredictorEnabled and closestBall then
-        local floorY = (State.FloorY ~= 0) and State.FloorY or (root.Position.Y - 3)
-        local landPos = predictBallLanding(closestBall, floorY)
-
-        if not landingMarker or not landingMarker.Parent then
-            landingMarker = Instance.new("Part")
-            landingMarker.Name = "VBLBallLandingMarker"
-            landingMarker.Shape = Enum.PartType.Cylinder
-            landingMarker.Anchored = true
-            landingMarker.CanCollide = false
-            landingMarker.Material = Enum.Material.Neon
-            landingMarker.Transparency = 0.35
-            landingMarker.Size = Vector3.new(0.18, 6.5, 6.5)
-            landingMarker.Parent = workspace
-        end
-        landingMarker.Color = ((landPos - root.Position).Magnitude <= 22) and Color3.fromRGB(0, 235, 165) or Color3.fromRGB(255, 165, 50)
-        landingMarker.CFrame = CFrame.new(landPos) * CFrame.Angles(0, 0, math.rad(90))
-    elseif landingMarker then
-        landingMarker:Destroy()
-        landingMarker = nil
+    -- Movement Mods
+    if State.CustomSpeedEnabled and hum.WalkSpeed ~= State.WalkSpeed then hum.WalkSpeed = State.WalkSpeed end
+    if State.CustomJumpEnabled then
+        hum.UseJumpPower = true
+        if hum.JumpPower ~= State.JumpPower then hum.JumpPower = State.JumpPower end
     end
 
-    -- 2. Court Markers
+    -- Ball Prediction, Trajectory Arc, Auto Receive & Auto Jump
+    local closestBall, closestBallDist = getClosestBall(root.Position)
+    if closestBall then
+        local floorY = (State.FloorY ~= 0) and State.FloorY or (root.Position.Y - 3)
+        local landPos, flightT, g = predictBallFlight(closestBall, floorY)
+
+        if State.LandingPredictorEnabled then
+            if not landingMarker or not landingMarker.Parent then
+                landingMarker = Instance.new("Part")
+                landingMarker.Name = "VBLBallLandingMarker"; landingMarker.Shape = Enum.PartType.Cylinder
+                landingMarker.Anchored = true; landingMarker.CanCollide = false; landingMarker.Material = Enum.Material.Neon
+                landingMarker.Transparency = 0.35; landingMarker.Size = Vector3.new(0.18, 6.5, 6.5); landingMarker.Parent = workspace
+            end
+            landingMarker.Color = ((landPos - root.Position).Magnitude <= 22) and Color3.fromRGB(0, 235, 165) or Color3.fromRGB(255, 165, 50)
+            landingMarker.CFrame = CFrame.new(landPos) * CFrame.Angles(0, 0, math.rad(90))
+        elseif landingMarker then
+            landingMarker:Destroy(); landingMarker = nil
+        end
+
+        updateTrajectoryArc(closestBall, flightT, g)
+
+        -- Auto Receive: walk toward predicted landing spot if it's on our side of the net
+        if State.AutoReceiveEnabled and isSameSideOfNet(root.Position, landPos) then
+            local flatDist = Vector3.new(landPos.X - root.Position.X, 0, landPos.Z - root.Position.Z).Magnitude
+            if flatDist > 2.5 and flatDist < 85 then
+                hum:MoveTo(Vector3.new(landPos.X, root.Position.Y, landPos.Z))
+            end
+        end
+
+        -- Auto Jump (Spike Timing)
+        if State.AutoJumpEnabled and (os.clock() - lastJumpTime) > 0.65 then
+            local heightDiff = closestBall.Position.Y - root.Position.Y
+            if closestBallDist <= State.HitRange and heightDiff >= 4 and heightDiff <= 18 and hum:GetState() ~= Enum.HumanoidStateType.Freefall then
+                lastJumpTime = os.clock()
+                hum.Jump = true
+            end
+        end
+    else
+        if landingMarker then landingMarker:Destroy(); landingMarker = nil end
+        clearArcSegments()
+    end
+
+    -- Court Markers
     local sideSign = (State.SplitAxis == "Z") and ((root.Position.Z >= State.FieldCenter.Z) and 1 or -1) or ((root.Position.X >= State.FieldCenter.X) and 1 or -1)
     if MarkersDirty or sideSign ~= lastSideSign then
-        lastSideSign = sideSign
-        MarkersDirty = false
-        refreshCourtMarkers(root.Position)
+        lastSideSign = sideSign; MarkersDirty = false; refreshCourtMarkers(root.Position)
     end
 
-    -- 3. Reach Sphere
+    -- Reach Sphere
     if State.ReachSphereEnabled then
         if not reachPart or not reachPart.Parent then
             reachPart = Instance.new("Part")
-            reachPart.Name = "VBLReachSphere"
-            reachPart.Shape = Enum.PartType.Ball
-            reachPart.Anchored = true
-            reachPart.CanCollide = false
-            reachPart.Material = Enum.Material.ForceField
-            reachPart.Color = Color3.fromRGB(0, 235, 165)
-            reachPart.Transparency = 0.68
-            reachPart.Parent = workspace
+            reachPart.Name = "VBLReachSphere"; reachPart.Shape = Enum.PartType.Ball
+            reachPart.Anchored = true; reachPart.CanCollide = false; reachPart.Material = Enum.Material.ForceField
+            reachPart.Color = Color3.fromRGB(0, 235, 165); reachPart.Transparency = 0.68; reachPart.Parent = workspace
         end
         local d = State.ReachRadius * 2
         if reachPart.Size.X ~= d then reachPart.Size = Vector3.new(d, d, d) end
         reachPart.CFrame = root.CFrame
     elseif reachPart then
-        reachPart:Destroy()
-        reachPart = nil
+        reachPart:Destroy(); reachPart = nil
     end
 
-    -- 4. Smart Enemy Auto Corner & Auto Set (Free Camera!)
-    local isAirborne = hum and (hum:GetState() == Enum.HumanoidStateType.Jumping or hum:GetState() == Enum.HumanoidStateType.Freefall)
+    -- Smart Enemy Auto Corner & Auto Set (Free Camera!)
+    local isAirborne = (hum:GetState() == Enum.HumanoidStateType.Jumping or hum:GetState() == Enum.HumanoidStateType.Freefall)
     local shouldFaceNow = (not State.AutoFaceOnHitOnly) or isAirborne or (closestBallDist <= State.HitRange)
     local alignedThisFrame = false
 
@@ -1707,84 +1312,55 @@ RunService.RenderStepped:Connect(function()
         local targetPos = computeSmartEnemyTargetPos(root.Position)
         local flat = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
         local dir = (flat.Magnitude > 0.1) and flat.Unit or Vector3.new(0, 0, -1)
-
         if shouldFaceNow then
-            if hum then hum.AutoRotate = false end
+            hum.AutoRotate = false
             local targetCF = CFrame.lookAt(root.Position, root.Position + dir)
             root.CFrame = State.SmoothAimGuard and root.CFrame:Lerp(targetCF, 0.32) or targetCF
             alignedThisFrame = true
         end
-
         if not previewPart or not previewPart.Parent then
             previewPart = Instance.new("Part")
-            previewPart.Name = "AutoCornerPreview"
-            previewPart.Anchored = true
-            previewPart.CanCollide = false
-            previewPart.Material = Enum.Material.Neon
-            previewPart.Color = Color3.fromRGB(0, 235, 165)
-            previewPart.Transparency = 0.3
-            previewPart.Size = Vector3.new(0.26, 0.26, 18)
-            previewPart.Parent = workspace
+            previewPart.Name = "AutoCornerPreview"; previewPart.Anchored = true; previewPart.CanCollide = false
+            previewPart.Material = Enum.Material.Neon; previewPart.Color = Color3.fromRGB(0, 235, 165)
+            previewPart.Transparency = 0.3; previewPart.Size = Vector3.new(0.26, 0.26, 18); previewPart.Parent = workspace
         end
         local startPos = root.Position + Vector3.new(0, 0.5, 0)
-        local endPos = startPos + dir * 18
-        previewPart.CFrame = CFrame.lookAt((startPos + endPos) * 0.5, endPos)
+        previewPart.CFrame = CFrame.lookAt(startPos + dir * 9, startPos + dir * 18)
     elseif previewPart then
-        previewPart:Destroy()
-        previewPart = nil
+        previewPart:Destroy(); previewPart = nil
     end
 
     if State.AutoSetEnabled then
         local targetPos = findNearestTeammatePos(root.Position) or State.FieldCenter
         local flat = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
         local dir = (flat.Magnitude > 0.1) and flat.Unit or root.CFrame.LookVector
-
         if shouldFaceNow and not alignedThisFrame then
-            if hum then hum.AutoRotate = false end
+            hum.AutoRotate = false
             local targetCF = CFrame.lookAt(root.Position, root.Position + dir)
             root.CFrame = State.SmoothAimGuard and root.CFrame:Lerp(targetCF, 0.32) or targetCF
             alignedThisFrame = true
         end
-
         if not setPreviewPart or not setPreviewPart.Parent then
             setPreviewPart = Instance.new("Part")
-            setPreviewPart.Name = "AutoSetPreview"
-            setPreviewPart.Anchored = true
-            setPreviewPart.CanCollide = false
-            setPreviewPart.Material = Enum.Material.Neon
-            setPreviewPart.Color = Color3.fromRGB(0, 185, 255)
-            setPreviewPart.Transparency = 0.3
-            setPreviewPart.Size = Vector3.new(0.24, 0.24, 14)
-            setPreviewPart.Parent = workspace
+            setPreviewPart.Name = "AutoSetPreview"; setPreviewPart.Anchored = true; setPreviewPart.CanCollide = false
+            setPreviewPart.Material = Enum.Material.Neon; setPreviewPart.Color = Color3.fromRGB(0, 185, 255)
+            setPreviewPart.Transparency = 0.3; setPreviewPart.Size = Vector3.new(0.24, 0.24, 14); setPreviewPart.Parent = workspace
         end
         local startPos = root.Position + Vector3.new(0, 2.2, 0)
-        local endPos = startPos + dir * 14
-        setPreviewPart.CFrame = CFrame.lookAt((startPos + endPos) * 0.5, endPos)
+        setPreviewPart.CFrame = CFrame.lookAt(startPos + dir * 7, startPos + dir * 14)
     elseif setPreviewPart then
-        setPreviewPart:Destroy()
-        setPreviewPart = nil
+        setPreviewPart:Destroy(); setPreviewPart = nil
     end
 
-    if not alignedThisFrame and hum and not hum.AutoRotate then
-        hum.AutoRotate = true
-    end
+    if not alignedThisFrame and not hum.AutoRotate then hum.AutoRotate = true end
 end)
 
----------------------------------------------------------------------
--- Global Keybinds
----------------------------------------------------------------------
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
-    if input.KeyCode == State.ToggleKey then
-        setMenuVisible(not isMenuOpen)
-    elseif input.KeyCode == State.CornerKey then
-        State.AutoCornerEnabled = not State.AutoCornerEnabled
-        MarkersDirty = true
-        setAutoCornerUI(State.AutoCornerEnabled)
-    elseif input.KeyCode == State.SetKey then
-        State.AutoSetEnabled = not State.AutoSetEnabled
-        setAutoSetUI(State.AutoSetEnabled)
+    if input.KeyCode == State.ToggleKey then setMenuVisible(not isMenuOpen)
+    elseif input.KeyCode == State.CornerKey then State.AutoCornerEnabled = not State.AutoCornerEnabled; MarkersDirty = true; setAutoCornerUI(State.AutoCornerEnabled)
+    elseif input.KeyCode == State.SetKey then State.AutoSetEnabled = not State.AutoSetEnabled; setAutoSetUI(State.AutoSetEnabled)
     end
 end)
 
-switchTab("Balls & Effects")
+switchTab("Balls & FX")
