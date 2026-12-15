@@ -1,6 +1,6 @@
--- VBL HUB v7 (Luau) - Aurora Glass Esports UI (Mobile & PC)
--- Premium Aurora Glass UI: animated gradient border, pill toggle switches, knob sliders, rarity badges,
--- splash intro & open/close tweens + Auto Receive, Auto Jump, Arc ESP, Smart Enemy Corner & VBL Balls/ScoreFX
+-- VBL HUB v8 (Luau) - Aurora Glass Esports UI (Mobile & PC)
+-- Added: Opponent & Teammate ESP, Mobile Quick-Action Buttons (CRN/SET/RCV), Line Shot & Cross Cut presets
+-- Plus: Auto Receive, Auto Jump, Ball Trajectory Arc ESP, Landing Ring, Low-Lag CLIENT_BALL Hitbox & VBL Balls/ScoreFX
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -24,9 +24,9 @@ local function getGuiParent()
     return PlayerGui
 end
 
-local UI_NAME = "VBLHubV7"
+local UI_NAME = "VBLHubV8"
 local guiParent = getGuiParent()
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", UI_NAME }) do
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", UI_NAME }) do
     if guiParent:FindFirstChild(oldName) then
         guiParent[oldName]:Destroy()
     end
@@ -66,6 +66,8 @@ local State = {
     -- ESP & Hitbox
     LandingPredictorEnabled = true,
     TrajectoryLineEnabled = true,
+    PlayerEspEnabled = false,
+    QuickButtonsEnabled = true,
     HitboxEnabled = false,
     HitboxSize = 10,
     HitboxTransparency = 0.72,
@@ -604,7 +606,11 @@ local function computeSmartEnemyTargetPos(originPos)
     local enemySpots = getEnemyAndOwnCorners(originPos)
     if State.CornerMode == "Enemy Left" then return enemySpots[1]
     elseif State.CornerMode == "Enemy Right" then return enemySpots[2]
-    elseif State.CornerMode == "Enemy Far" then
+    elseif State.CornerMode == "Line Shot" then
+        -- Straight down the line: pick the enemy corner closer laterally to player
+        return ((enemySpots[1] - originPos).Magnitude <= (enemySpots[2] - originPos).Magnitude) and enemySpots[1] or enemySpots[2]
+    elseif State.CornerMode == "Cross Cut" or State.CornerMode == "Enemy Far" then
+        -- Sharp diagonal cut: pick the enemy corner farther diagonally from player
         return ((enemySpots[1] - originPos).Magnitude >= (enemySpots[2] - originPos).Magnitude) and enemySpots[1] or enemySpots[2]
     elseif State.CornerMode == "Enemy Field" then
         return enemySpots[(math.floor(os.clock() * 0.7) % 3) + 1]
@@ -841,7 +847,7 @@ Title.TextSize = 16; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZInd
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.fromOffset(260, 14); SubTitle.Position = UDim2.fromOffset(58, 31)
 SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamSemibold
-SubTitle.Text = "VOLLEYBALL LEGENDS  •  AURORA v7"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
+SubTitle.Text = "VOLLEYBALL LEGENDS  •  AURORA v8"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
 SubTitle.TextSize = 10; SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.ZIndex = 3; SubTitle.Parent = TopBar
 
 local StatusPill = Instance.new("Frame")
@@ -926,7 +932,7 @@ task.spawn(function()
     local sSub = Instance.new("TextLabel")
     sSub.Size = UDim2.new(1, 0, 0, 18); sSub.Position = UDim2.fromOffset(0, 52)
     sSub.BackgroundTransparency = 1; sSub.Font = Enum.Font.GothamBold
-    sSub.Text = "AURORA GLASS  •  v7"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
+    sSub.Text = "AURORA GLASS  •  v8"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
     sSub.TextSize = 11; sSub.TextTransparency = 1; sSub.ZIndex = 21; sSub.Parent = splash
 
     TweenService:Create(splash, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.04 }):Play()
@@ -1234,7 +1240,7 @@ SearchBox:GetPropertyChangedSignal("Text"):Connect(refreshCatalogVisibility)
 local AutoPage = createTab("Auto & Aim", "◎")
 local AutoLayout = Instance.new("UIListLayout"); AutoLayout.Padding = UDim.new(0, 7); AutoLayout.Parent = AutoPage
 
-addToggleRow(AutoPage, "Auto Move to Ball (Auto Receive)", State.AutoReceiveEnabled, function(v) State.AutoReceiveEnabled = v end)
+local setAutoReceiveUI = addToggleRow(AutoPage, "Auto Move to Ball (Auto Receive)", State.AutoReceiveEnabled, function(v) State.AutoReceiveEnabled = v end)
 addToggleRow(AutoPage, "Auto Jump (Spike Timing)", State.AutoJumpEnabled, function(v) State.AutoJumpEnabled = v end)
 local setAutoCornerUI = addToggleRow(AutoPage, "Smart Enemy Corner (Key: G)", State.AutoCornerEnabled, function(v) State.AutoCornerEnabled = v; MarkersDirty = true end)
 local setAutoSetUI = addToggleRow(AutoPage, "Auto Set Teammate (Key: F)", State.AutoSetEnabled, function(v) State.AutoSetEnabled = v end)
@@ -1244,7 +1250,7 @@ do
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, -8, 0, 38); row.BackgroundColor3 = Color3.fromRGB(17, 23, 32); row.BorderSizePixel = 0; row.Parent = AutoPage
     addCorner(row, 9); addStroke(row, Color3.fromRGB(35, 52, 62), 1, 0.45)
-    local modes = { "Auto Smart", "Enemy Far", "Enemy Left", "Enemy Right", "Enemy Field" }
+    local modes = { "Auto Smart", "Line Shot", "Cross Cut", "Enemy Left", "Enemy Right", "Enemy Field" }
     local modeIdx = 1
 
     local modeBtn = Instance.new("TextButton")
@@ -1291,6 +1297,46 @@ addSliderRow(AutoPage, "Court Length", 20, 180, State.FieldLength, function(v) S
 local EspPage = createTab("ESP & Hitbox", "◈")
 local EspLayout = Instance.new("UIListLayout"); EspLayout.Padding = UDim.new(0, 7); EspLayout.Parent = EspPage
 
+local function clearPlayerEsp()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character then
+            local hl = plr.Character:FindFirstChild("VBLPlayerESP")
+            if hl then hl:Destroy() end
+        end
+    end
+end
+
+local function refreshPlayerEsp()
+    if not State.PlayerEspEnabled then clearPlayerEsp(); return end
+    local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            local r = plr.Character:FindFirstChild("HumanoidRootPart")
+            local hl = plr.Character:FindFirstChild("VBLPlayerESP")
+            if not hl then
+                hl = Instance.new("Highlight")
+                hl.Name = "VBLPlayerESP"
+                hl.FillTransparency = 0.72
+                hl.OutlineTransparency = 0.05
+                hl.Adornee = plr.Character
+                hl.Parent = plr.Character
+            end
+            local isEnemy = (myRoot and r and not isSameSideOfNet(myRoot.Position, r.Position))
+                or (LocalPlayer.Team and plr.Team and plr.Team ~= LocalPlayer.Team)
+            hl.FillColor = isEnemy and Color3.fromRGB(255, 70, 85) or Color3.fromRGB(0, 215, 255)
+            hl.OutlineColor = isEnemy and Color3.fromRGB(255, 160, 165) or Color3.fromRGB(165, 245, 255)
+        end
+    end
+end
+
+task.spawn(function()
+    while ScreenGui and ScreenGui.Parent do
+        task.wait(0.5)
+        if State.PlayerEspEnabled then refreshPlayerEsp() end
+    end
+end)
+
+addToggleRow(EspPage, "Opponent & Teammate ESP", State.PlayerEspEnabled, function(v) State.PlayerEspEnabled = v; refreshPlayerEsp() end)
 addToggleRow(EspPage, "Ball Landing Ring (Floor)", State.LandingPredictorEnabled, function(v) State.LandingPredictorEnabled = v end)
 addToggleRow(EspPage, "Ball Trajectory Arc Line (ESP)", State.TrajectoryLineEnabled, function(v) State.TrajectoryLineEnabled = v; if not v then clearArcSegments() end end)
 addToggleRow(EspPage, "Ball Hitbox Expander (Low-Lag)", State.HitboxEnabled, function(v) State.HitboxEnabled = v; syncBallHitboxesNow() end)
@@ -1322,6 +1368,70 @@ addSliderRow(MovePage, "JumpPower Value", 50, 120, State.JumpPower, function(v) 
 addToggleRow(MovePage, "Smooth Aim Guard (Anti-Snap)", State.SmoothAimGuard, function(v) State.SmoothAimGuard = v end)
 addToggleRow(MovePage, "Safe Hitbox Cap (Max 16)", State.SafeHitboxCap, function(v) State.SafeHitboxCap = v; refreshExistingBoxProps() end)
 addToggleRow(MovePage, "Show Court Markers", State.ShowCourtBounds, function(v) State.ShowCourtBounds = v; MarkersDirty = true end)
+
+-- Mobile Quick-Action Floating Buttons (CRN / SET / RCV)
+local QuickBar = Instance.new("Frame")
+QuickBar.Name = "VBLQuickBar"
+QuickBar.Size = UDim2.fromOffset(58, 108)
+QuickBar.Position = UDim2.new(0, 16, 0.5, 38)
+QuickBar.BackgroundTransparency = 1
+QuickBar.Visible = State.QuickButtonsEnabled
+QuickBar.ZIndex = 10
+QuickBar.Parent = ScreenGui
+
+local QuickLayout = Instance.new("UIListLayout")
+QuickLayout.Padding = UDim.new(0, 6)
+QuickLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+QuickLayout.Parent = QuickBar
+
+local function makeQuickPill(shortName, getVal, onToggle)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(54, 30)
+    b.BackgroundColor3 = Color3.fromRGB(14, 20, 34)
+    b.Font = Enum.Font.GothamBlack
+    b.Text = shortName
+    b.TextColor3 = Color3.fromRGB(175, 195, 225)
+    b.TextSize = 11
+    b.ZIndex = 10
+    b.Parent = QuickBar
+    addCorner(b, 9)
+    local st = addStroke(b, Color3.fromRGB(55, 75, 115), 1.2, 0.35)
+
+    local function sync()
+        local on = getVal()
+        b.BackgroundColor3 = on and Color3.fromRGB(0, 215, 175) or Color3.fromRGB(14, 20, 34)
+        b.TextColor3 = on and Color3.fromRGB(9, 13, 22) or Color3.fromRGB(175, 195, 225)
+        st.Color = on and Color3.fromRGB(0, 240, 195) or Color3.fromRGB(55, 75, 115)
+    end
+    sync()
+
+    b.MouseButton1Click:Connect(function()
+        onToggle()
+        sync()
+    end)
+    return sync
+end
+
+makeQuickPill("CRN", function() return State.AutoCornerEnabled end, function()
+    State.AutoCornerEnabled = not State.AutoCornerEnabled
+    MarkersDirty = true
+    setAutoCornerUI(State.AutoCornerEnabled)
+end)
+
+makeQuickPill("SET", function() return State.AutoSetEnabled end, function()
+    State.AutoSetEnabled = not State.AutoSetEnabled
+    setAutoSetUI(State.AutoSetEnabled)
+end)
+
+makeQuickPill("RCV", function() return State.AutoReceiveEnabled end, function()
+    State.AutoReceiveEnabled = not State.AutoReceiveEnabled
+    setAutoReceiveUI(State.AutoReceiveEnabled)
+end)
+
+addToggleRow(MovePage, "Show Mobile Quick Buttons (CRN/SET/RCV)", State.QuickButtonsEnabled, function(v)
+    State.QuickButtonsEnabled = v
+    QuickBar.Visible = v
+end)
 
 ---------------------------------------------------------------------
 -- Single Shared RenderStepped Loop
