@@ -1,20 +1,21 @@
--- VBL HUB v9 (Luau) - Zero-Lag Mobile Fix + Real Camera Spike Corner + Deep Subfolder VBL Scanner
--- Fixes:
--- 1) ZERO LAG: Full getgenv() connection/thread cleanup on re-run, cached ActiveBalls (0 workspace scans per frame), no background UI loops
--- 2) NO CLUTTER UNDER BALL: Removed workspace parts under ball (uses CoreGui Adornments, OFF by default, invisible hitbox by default)
--- 3) REAL VBL AUTO CORNER: Finds nearest court/net to YOUR player (supports multi-court maps!) & flicks Camera + Root CFrame on jump-hit
--- 4) DEEP SUBFOLDER SCANNER: Descends into Balls/Skins/Rarity & Effects/Visuals/ScoreEffects subfolders in ReplicatedStorage
+-- VBL HUB v10 (Luau) - No-Camera Corner & Demon Cut + 1x Single-Trigger Auto Set + Strict Goal FX & Bundles Scanner
+-- Updates in v10:
+-- 1) NO CAMERA ROTATION: Camera is NEVER touched; only character orientation aligns on impact
+-- 2) DEMON CUT NEAR NET: Automatically executes sharp near-net sideline Demon Cuts when close to the net (<= 15 studs)
+-- 3) 1x SINGLE-SHOT AUTO SET: Triggers Set (Mobile UI button + PC 'Q' key) STRICTLY ONCE per incoming ball flight (zero spam!)
+-- 4) STRICT GOAL FX + BUNDLES + BALL SKINS SCANNER: Filters out character/ability/style FX; finds real Goal/Score FX & Bundles!
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end) and game:GetService("VirtualInputManager") or nil
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
--- 1. Full Cleanup of Previous Executions (Prevents Stacked Loops & Lag!)
+-- Full Cleanup of Previous Executions (Zero Lag!)
 local env = (getgenv and getgenv()) or _G
 if env.__VBLHubCleanup then
     pcall(env.__VBLHubCleanup)
@@ -24,23 +25,14 @@ local Connections = {}
 local Threads = {}
 local SpawnedInstances = {}
 
-local function trackConn(c)
-    table.insert(Connections, c)
-    return c
-end
-
-local function trackInst(i)
-    table.insert(SpawnedInstances, i)
-    return i
-end
+local function trackConn(c) table.insert(Connections, c); return c end
+local function trackInst(i) table.insert(SpawnedInstances, i); return i end
 
 local function getGuiParent()
     local ok, coreGui = pcall(function() return game:GetService("CoreGui") end)
     if ok and coreGui then
         local testOk = pcall(function()
-            local f = Instance.new("Folder")
-            f.Parent = coreGui
-            f:Destroy()
+            local f = Instance.new("Folder"); f.Parent = coreGui; f:Destroy()
         end)
         if testOk then return coreGui end
     end
@@ -48,11 +40,10 @@ local function getGuiParent()
 end
 
 local guiParent = getGuiParent()
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9" }) do
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10" }) do
     local old = guiParent:FindFirstChild(oldName)
     if old then pcall(function() old:Destroy() end) end
 end
--- Also remove any leftover workspace markers from older versions
 for _, child in ipairs(workspace:GetChildren()) do
     if string.sub(child.Name, 1, 3) == "VBL" or child.Name == "AutoCornerPreview" or child.Name == "AutoSetPreview" then
         pcall(function() child:Destroy() end)
@@ -75,15 +66,19 @@ local State = {
     HaloEnabled = false,
     JumpBurstEnabled = false,
 
-    -- Auto Play & Real Camera Spike Aim
+    -- Auto Corner (NO Camera Rotation!) + Demon Cut + 1x Auto Set
+    AutoCornerEnabled = false,
+    DemonCutNearNet = true,      -- Sharp near-net sideline cut when <= DemonCutDist from net!
+    DemonCutDist = 15,
+    CornerMode = "Auto Smart",   -- "Auto Smart" | "Demon Cut" | "Line Shot" | "Cross Cut" | "Enemy Left" | "Enemy Right"
+
+    AutoSetEnabled = false,      -- 1x Single-Trigger Auto Set when ball flies in!
+    SetTriggerRange = 13,
+    SetKeyCode = Enum.KeyCode.Q, -- VBL default Set key on PC (+ Mobile Set button auto-tap)
+
     AutoReceiveEnabled = false,
     AutoJumpEnabled = false,
-    AutoCornerEnabled = false,
-    AutoSetEnabled = false,
-    SpikeCameraFlick = true,     -- VBL aims spikes using Camera LookVector on impact!
-    SpikeDownTilt = 10,          -- Degrees downward pitch so spikes land inside enemy court
     HitRange = 16,
-    CornerMode = "Auto Smart",   -- "Auto Smart" | "Line Shot" | "Cross Cut" | "Enemy Left" | "Enemy Right"
     SplitAxis = "Z",
     FieldWidth = 54,
     FieldLength = 100,
@@ -91,14 +86,14 @@ local State = {
     CourtLocked = false,
     FloorY = 0,
 
-    -- ESP & Hitbox (OFF / clean by default - NO ugly clutter under the ball!)
+    -- ESP & Hitbox (Zero clutter under ball)
     LandingRingEnabled = false,
     AimLineEnabled = true,
     PlayerEspEnabled = false,
     QuickButtonsEnabled = true,
     HitboxEnabled = false,
     HitboxSize = 11,
-    HitboxTransparency = 0.94,   -- Nearly invisible by default so it never blocks the ball!
+    HitboxTransparency = 0.94,
 
     -- Movement & Safe Guard
     CustomSpeedEnabled = false,
@@ -117,8 +112,15 @@ local ActiveVisuals = { Aura = {}, Trail = {}, BallFX = {}, Avatar = {} }
 local OriginalAvatarProps = {}
 local HiddenBallOriginals = {}
 local TrackedBallBoxes = {}
-local ActiveBalls = {} -- Cached table of active ball BaseParts (0 workspace scans per frame!)
+local ActiveBalls = {}
 local DefaultWalkSpeed, DefaultJumpPower = 16, 50
+
+-- Single-shot Auto Set state latch (guarantees STRICTLY 1 Set per incoming ball!)
+local SetLatch = {
+    Ball = nil,
+    HasSetThisFlight = false,
+    LastSetClock = 0,
+}
 
 ---------------------------------------------------------------------
 -- Cleanup Registration
@@ -162,7 +164,7 @@ env.__VBLHubCleanup = function()
 end
 
 ---------------------------------------------------------------------
--- Event-Driven Cached Ball Tracker (ZERO per-frame Workspace scans!)
+-- Cached Event-Driven Ball Tracker (ZERO per-frame Workspace scans!)
 ---------------------------------------------------------------------
 local function isBallCandidate(obj)
     if not obj then return false end
@@ -182,14 +184,11 @@ end
 
 local function extractBallPart(obj)
     if obj:IsA("BasePart") then return obj end
-    if obj:IsA("Model") then
-        return obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
-    end
+    if obj:IsA("Model") then return obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true) end
     return nil
 end
 
-local onNewBallPart -- forward declaration
-
+local onNewBallPart
 local function registerWorkspaceChild(child)
     if not isBallCandidate(child) then return end
     task.delay(0.05, function()
@@ -197,18 +196,18 @@ local function registerWorkspaceChild(child)
         local root = extractBallPart(child)
         if root then
             ActiveBalls[child] = root
+            -- New ball spawned -> reset single-shot Set latch cleanly
+            SetLatch.Ball = root
+            SetLatch.HasSetThisFlight = false
             if onNewBallPart then onNewBallPart(root) end
         end
     end)
 end
 
-for _, child in ipairs(workspace:GetChildren()) do
-    registerWorkspaceChild(child)
-end
-
+for _, child in ipairs(workspace:GetChildren()) do registerWorkspaceChild(child) end
 trackConn(workspace.ChildAdded:Connect(registerWorkspaceChild))
 
-local playScoreFXAt -- forward declaration
+local playScoreFXAt
 trackConn(workspace.ChildRemoved:Connect(function(child)
     local root = ActiveBalls[child]
     if root then
@@ -219,6 +218,10 @@ trackConn(workspace.ChildRemoved:Connect(function(child)
             pcall(function() TrackedBallBoxes[root]:Destroy() end)
             TrackedBallBoxes[root] = nil
         end
+        if SetLatch.Ball == root then
+            SetLatch.Ball = nil
+            SetLatch.HasSetThisFlight = false
+        end
         ActiveBalls[child] = nil
     end
 end))
@@ -228,15 +231,75 @@ local function getClosestCachedBall(originPos)
     for container, part in pairs(ActiveBalls) do
         if container and container.Parent and part and part.Parent then
             local d = (part.Position - originPos).Magnitude
-            if d < bestDist then
-                bestDist = d
-                bestPart = part
-            end
+            if d < bestDist then bestDist = d; bestPart = part end
         else
             ActiveBalls[container] = nil
         end
     end
     return bestPart, bestDist
+end
+
+---------------------------------------------------------------------
+-- Mobile & PC Single-Shot Set Input Trigger
+---------------------------------------------------------------------
+local cachedMobileSetBtn = nil
+
+local function findMobileSetButton()
+    if cachedMobileSetBtn and cachedMobileSetBtn.Parent and cachedMobileSetBtn.Visible then
+        return cachedMobileSetBtn
+    end
+    for _, gui in ipairs(PlayerGui:GetChildren()) do
+        if gui:IsA("ScreenGui") and gui.Name ~= "VBLHubV10" and gui.Enabled then
+            for _, desc in ipairs(gui:GetDescendants()) do
+                if desc:IsA("GuiButton") and desc.Visible then
+                    local n = string.lower(desc.Name)
+                    if n == "set" or n == "setbutton" or string.find(n, "set_btn", 1, true) then
+                        cachedMobileSetBtn = desc
+                        return desc
+                    end
+                    local lbl = desc:FindFirstChildWhichIsA("TextLabel", true)
+                    if lbl and string.lower(lbl.Text) == "set" then
+                        cachedMobileSetBtn = desc
+                        return desc
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function triggerSetActionOnce()
+    -- 1) Mobile on-screen Set button via firesignal (if supported by executor like Delta)
+    local btn = findMobileSetButton()
+    if btn then
+        local fired = false
+        if type(firesignal) == "function" then
+            pcall(function() firesignal(btn.Activated); fired = true end)
+            pcall(function() firesignal(btn.MouseButton1Click); fired = true end)
+            pcall(function() firesignal(btn.TouchTap); fired = true end)
+        end
+        if not fired and VirtualInputManager then
+            -- Tap center of the mobile Set button via VirtualInputManager touch/click
+            local pos = btn.AbsolutePosition + (btn.AbsoluteSize * 0.5)
+            pcall(function()
+                VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
+                task.delay(0.04, function()
+                    VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
+                end)
+            end)
+        end
+    end
+
+    -- 2) PC / Universal Set keybind ('Q')
+    if VirtualInputManager then
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, State.SetKeyCode, false, game)
+            task.delay(0.045, function()
+                VirtualInputManager:SendKeyEvent(false, State.SetKeyCode, false, game)
+            end)
+        end)
+    end
 end
 
 ---------------------------------------------------------------------
@@ -253,15 +316,10 @@ local CatalogItems = {
     { Id = "ball_meteor", Name = "Meteor Flame", Category = "BallFX", Rarity = "Mythic", Primary = Color3.fromRGB(255, 105, 45), Secondary = Color3.fromRGB(255, 220, 90) },
     { Id = "ball_cyber", Name = "Cyber Pulse", Category = "BallFX", Rarity = "Legendary", Primary = Color3.fromRGB(0, 210, 255), Secondary = Color3.fromRGB(180, 250, 255) },
     { Id = "ball_void", Name = "Void Phantom", Category = "BallFX", Rarity = "Epic", Primary = Color3.fromRGB(170, 80, 255), Secondary = Color3.fromRGB(235, 195, 255) },
-
-    { Id = "aura_emerald", Name = "Emerald Surge", Category = "Aura", Rarity = "Mythic", Primary = Color3.fromRGB(0, 235, 165), Rate = 24, Speed = NumberRange.new(3, 7), Size = 0.55 },
-    { Id = "aura_godspeed", Name = "Godspeed Bolt", Category = "Aura", Rarity = "Secret", Primary = Color3.fromRGB(255, 240, 95), Rate = 28, Speed = NumberRange.new(6, 10), Size = 0.45 },
-    { Id = "trail_emerald", Name = "Neon Mint Trail", Category = "Trail", Rarity = "Mythic", Primary = Color3.fromRGB(0, 235, 165), Secondary = Color3.fromRGB(0, 185, 255), Lifetime = 0.5 },
-    { Id = "trail_ace", Name = "Ace Gold Trail", Category = "Trail", Rarity = "Mythic", Primary = Color3.fromRGB(255, 210, 55), Secondary = Color3.fromRGB(255, 110, 40), Lifetime = 0.55 },
 }
 
 ---------------------------------------------------------------------
--- Visuals Engine (In-Game Ball Skins & ScoreEffects + Presets)
+-- Visuals Engine (Goal FX, Bundles, Ball Skins & Avatar)
 ---------------------------------------------------------------------
 local function clearCategory(category)
     local list = ActiveVisuals[category]
@@ -286,16 +344,10 @@ end
 
 local function clearAllVisuals()
     for cat in pairs(ActiveVisuals) do clearCategory(cat) end
-    State.SelectedAura = nil
-    State.SelectedTrail = nil
-    State.SelectedBallFX = nil
-    State.SelectedGameBallSkin = nil
-    State.SelectedGameScoreFX = nil
-    State.HeadlessEnabled = false
-    State.KorbloxRightEnabled = false
-    State.KorbloxLeftEnabled = false
-    State.HaloEnabled = false
-    State.JumpBurstEnabled = false
+    State.SelectedAura = nil; State.SelectedTrail = nil; State.SelectedBallFX = nil
+    State.SelectedGameBallSkin = nil; State.SelectedGameScoreFX = nil
+    State.HeadlessEnabled = false; State.KorbloxRightEnabled = false
+    State.KorbloxLeftEnabled = false; State.HaloEnabled = false; State.JumpBurstEnabled = false
 end
 
 playScoreFXAt = function(position)
@@ -328,14 +380,14 @@ playScoreFXAt = function(position)
 
         for _, d in ipairs(anchor:GetDescendants()) do
             if d:IsA("ParticleEmitter") then
-                local count = tonumber(d:GetAttribute("EmitCount")) or math.max(d.Rate, 25)
+                local count = tonumber(d:GetAttribute("EmitCount")) or math.max(d.Rate, 28)
                 d:Emit(count)
             elseif d:IsA("Sound") then
                 d:Play()
             end
         end
 
-        task.delay(2.5, function() if anchor and anchor.Parent then anchor:Destroy() end end)
+        task.delay(2.6, function() if anchor and anchor.Parent then anchor:Destroy() end end)
     end)
 end
 
@@ -343,8 +395,6 @@ local function applyGameBallSkinToPart(ballPart, template)
     if not ballPart or not ballPart.Parent or not template then return end
     pcall(function()
         if ballPart:FindFirstChild("VBLGameBallSkin") then ballPart.VBLGameBallSkin:Destroy() end
-
-        -- If both are MeshParts, we can also copy MeshId/TextureID directly OR weld a non-colliding visual clone
         local clone = template:Clone()
         clone.Name = "VBLGameBallSkin"
 
@@ -352,8 +402,7 @@ local function applyGameBallSkinToPart(ballPart, template)
             if not HiddenBallOriginals[ballPart] then HiddenBallOriginals[ballPart] = ballPart.Transparency end
             ballPart.Transparency = 1
             clone.CanCollide = false; clone.CanTouch = false; clone.CanQuery = false
-            clone.Massless = true; clone.Anchored = false
-            clone.CFrame = ballPart.CFrame
+            clone.Massless = true; clone.Anchored = false; clone.CFrame = ballPart.CFrame
             local weld = Instance.new("WeldConstraint")
             weld.Part0 = ballPart; weld.Part1 = clone; weld.Parent = clone
             clone.Parent = ballPart
@@ -385,10 +434,8 @@ end
 local function attachBallFXToPart(ballPart, item)
     if not ballPart or not ballPart:IsA("BasePart") or ballPart:FindFirstChild("VBLBallHighlight") then return end
     local hl = Instance.new("Highlight")
-    hl.Name = "VBLBallHighlight"
-    hl.FillColor = item.Primary; hl.OutlineColor = item.Secondary
-    hl.FillTransparency = 0.55; hl.OutlineTransparency = 0
-    hl.Adornee = ballPart; hl.Parent = ballPart
+    hl.Name = "VBLBallHighlight"; hl.FillColor = item.Primary; hl.OutlineColor = item.Secondary
+    hl.FillTransparency = 0.55; hl.OutlineTransparency = 0; hl.Adornee = ballPart; hl.Parent = ballPart
 
     local a0 = Instance.new("Attachment"); a0.Position = Vector3.new(0, 0.75, 0); a0.Parent = ballPart
     local a1 = Instance.new("Attachment"); a1.Position = Vector3.new(0, -0.75, 0); a1.Parent = ballPart
@@ -407,38 +454,6 @@ local function applyBallFX(item)
     for _, ball in pairs(ActiveBalls) do
         if ball and ball.Parent then attachBallFXToPart(ball, item) end
     end
-end
-
-local function applyAura(item)
-    clearCategory("Aura")
-    State.SelectedAura = item
-    local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    if not root then return end
-    local emitter = Instance.new("ParticleEmitter")
-    emitter.Name = "VBLCatalogAura"
-    emitter.Color = ColorSequence.new(item.Primary, Color3.new(1, 1, 1))
-    emitter.Rate = item.Rate or 24; emitter.Lifetime = NumberRange.new(0.45, 0.9)
-    emitter.Speed = item.Speed or NumberRange.new(2, 5)
-    emitter.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, item.Size or 0.55), NumberSequenceKeypoint.new(1, 0) })
-    emitter.LightEmission = 0.65; emitter.SpreadAngle = Vector2.new(180, 180)
-    emitter.Parent = root
-    table.insert(ActiveVisuals.Aura, emitter)
-end
-
-local function applyTrail(item)
-    clearCategory("Trail")
-    State.SelectedTrail = item
-    local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    if not root then return end
-    local a0 = Instance.new("Attachment"); a0.Position = Vector3.new(0, 1.35, 0); a0.Parent = root
-    local a1 = Instance.new("Attachment"); a1.Position = Vector3.new(0, -1.35, 0); a1.Parent = root
-    local trail = Instance.new("Trail")
-    trail.Name = "VBLCatalogTrail"; trail.Attachment0 = a0; trail.Attachment1 = a1
-    trail.Color = ColorSequence.new(item.Primary, item.Secondary or Color3.new(1, 1, 1))
-    trail.Lifetime = item.Lifetime or 0.5; trail.LightEmission = 0.7
-    trail.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.05), NumberSequenceKeypoint.new(1, 1) })
-    trail.Parent = root
-    table.insert(ActiveVisuals.Trail, trail); table.insert(ActiveVisuals.Trail, a0); table.insert(ActiveVisuals.Trail, a1)
 end
 
 local function saveOriginalAvatarProp(inst)
@@ -536,17 +551,54 @@ if LocalPlayer.Character then bindJumpBurst(LocalPlayer.Character) end
 trackConn(LocalPlayer.CharacterAdded:Connect(function(char)
     task.wait(0.5)
     bindJumpBurst(char)
-    if State.SelectedAura then applyAura(State.SelectedAura) end
-    if State.SelectedTrail then applyTrail(State.SelectedTrail) end
     if State.HeadlessEnabled or State.KorbloxRightEnabled or State.KorbloxLeftEnabled or State.HaloEnabled then
         applyAvatarCosmetics()
     end
 end))
 
+-- Equips a Bundle (automatically extracts and equips any Ball Skin + Goal/Score FX inside the bundle!)
+local function equipBundleTemplate(bundleObj)
+    if not bundleObj then return end
+    local equippedSomething = false
+    for _, sub in ipairs(bundleObj:GetDescendants()) do
+        if (sub:IsA("Model") or sub:IsA("MeshPart")) and (string.find(string.lower(sub.Name), "ball", 1, true) or string.find(string.lower(sub.Parent.Name), "ball", 1, true)) then
+            clearCategory("BallFX")
+            State.SelectedGameBallSkin = sub
+            for _, ball in pairs(ActiveBalls) do
+                if ball and ball.Parent then applyGameBallSkinToPart(ball, sub) end
+            end
+            equippedSomething = true
+            break
+        end
+    end
+    for _, sub in ipairs(bundleObj:GetDescendants()) do
+        if sub:IsA("ParticleEmitter") then
+            local container = (sub.Parent and sub.Parent ~= bundleObj) and sub.Parent or bundleObj
+            State.SelectedGameScoreFX = container
+            local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            if root then playScoreFXAt(root.Position + Vector3.new(0, 2, 0)) end
+            equippedSomething = true
+            break
+        end
+    end
+    if not equippedSomething then
+        -- If bundle itself is a single visual model/effect
+        if bundleObj:FindFirstChildWhichIsA("ParticleEmitter", true) then
+            State.SelectedGameScoreFX = bundleObj
+            local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            if root then playScoreFXAt(root.Position + Vector3.new(0, 2, 0)) end
+        elseif bundleObj:IsA("Model") or bundleObj:IsA("BasePart") then
+            clearCategory("BallFX")
+            State.SelectedGameBallSkin = bundleObj
+            for _, ball in pairs(ActiveBalls) do
+                if ball and ball.Parent then applyGameBallSkinToPart(ball, bundleObj) end
+            end
+        end
+    end
+end
+
 local function applyCatalogItem(item)
-    if item.Category == "Aura" then applyAura(item)
-    elseif item.Category == "Trail" then applyTrail(item)
-    elseif item.Category == "BallFX" then applyBallFX(item)
+    if item.Category == "BallFX" then applyBallFX(item)
     elseif item.Category == "Avatar" then
         if item.Action == "Headless" then State.HeadlessEnabled = not State.HeadlessEnabled
         elseif item.Action == "KorbloxRight" then State.KorbloxRightEnabled = not State.KorbloxRightEnabled
@@ -561,10 +613,12 @@ local function applyCatalogItem(item)
         for _, ball in pairs(ActiveBalls) do
             if ball and ball.Parent then applyGameBallSkinToPart(ball, item.Template) end
         end
-    elseif item.Category == "ScoreFX" and item.Template then
+    elseif item.Category == "GoalFX" and item.Template then
         State.SelectedGameScoreFX = item.Template
         local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
         if root then playScoreFXAt(root.Position + Vector3.new(0, 2, 0)) end
+    elseif item.Category == "Bundle" and item.Template then
+        equipBundleTemplate(item.Template)
     end
 end
 
@@ -580,8 +634,7 @@ local function refreshExistingBoxProps()
     local vec = Vector3.new(sz, sz, sz)
     for _, box in pairs(TrackedBallBoxes) do
         if box and box.Parent then
-            box.Size = vec
-            box.Transparency = State.HitboxTransparency
+            box.Size = vec; box.Transparency = State.HitboxTransparency
         end
     end
 end
@@ -591,20 +644,12 @@ local function attachHitboxToBall(ballPart)
     local sz = getEffectiveHitboxSize()
     local parentTarget = (ballPart.Parent and ballPart.Parent:IsA("Model")) and ballPart.Parent or workspace
     local box = Instance.new("Part")
-    box.Name = "VBLBallHitbox"
-    box.Shape = Enum.PartType.Ball
-    box.Size = Vector3.new(sz, sz, sz)
-    box.CFrame = ballPart.CFrame
-    box.Color = Color3.fromRGB(0, 235, 185)
-    box.Material = Enum.Material.SmoothPlastic -- SmoothPlastic instead of bright ForceField so it never blinds/lags!
-    box.CastShadow = false
-    box.Transparency = State.HitboxTransparency
-    box.CanCollide = false
-    box.CanTouch = true
-    box.CanQuery = true
-    box.Anchored = false
-    box.Massless = true
-    box.Parent = parentTarget
+    box.Name = "VBLBallHitbox"; box.Shape = Enum.PartType.Ball
+    box.Size = Vector3.new(sz, sz, sz); box.CFrame = ballPart.CFrame
+    box.Color = Color3.fromRGB(0, 235, 185); box.Material = Enum.Material.SmoothPlastic
+    box.CastShadow = false; box.Transparency = State.HitboxTransparency
+    box.CanCollide = false; box.CanTouch = true; box.CanQuery = true
+    box.Anchored = false; box.Massless = true; box.Parent = parentTarget
     TrackedBallBoxes[ballPart] = box
 end
 
@@ -622,14 +667,12 @@ local function syncBallHitboxesNow()
 end
 
 ---------------------------------------------------------------------
--- Smart Multi-Court Detection (Finds the Court/Net CLOSEST to YOU!)
+-- Multi-Court Detection + Enemy Corners + Demon Cut Near Net!
 ---------------------------------------------------------------------
 local function findNearestCourtToPlayer()
     local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
     if not root then return false, "No Character" end
     local myPos = root.Position
-
-    -- 1. First look for the closest "Net" part within 160 studs (exact center of YOUR court!)
     local bestNet, bestNetDist = nil, 160
     local bestFloor, bestFloorDist = nil, 180
 
@@ -638,12 +681,10 @@ local function findNearestCourtToPlayer()
             local lower = string.lower(obj.Name)
             local dist = (obj.Position - myPos).Magnitude
             if dist < bestNetDist and (lower == "net" or string.find(lower, "net", 1, true)) and math.max(obj.Size.X, obj.Size.Z) >= 15 then
-                bestNetDist = dist
-                bestNet = obj
+                bestNetDist = dist; bestNet = obj
             elseif dist < bestFloorDist and (string.find(lower, "court", 1, true) or string.find(lower, "floor", 1, true) or string.find(lower, "field", 1, true))
                 and obj.Size.X >= 24 and obj.Size.Z >= 24 and obj.Size.X <= 220 and obj.Size.Z <= 260 then
-                bestFloorDist = dist
-                bestFloor = obj
+                bestFloorDist = dist; bestFloor = obj
             end
         end
     end
@@ -651,13 +692,10 @@ local function findNearestCourtToPlayer()
     if bestNet then
         State.FieldCenter = Vector3.new(bestNet.Position.X, myPos.Y - 3, bestNet.Position.Z)
         State.FloorY = myPos.Y - 3
-        -- Net stretches across the WIDTH of the court; the axis perpendicular to the net is the court LENGTH!
         if bestNet.Size.X >= bestNet.Size.Z then
-            State.SplitAxis = "Z"
-            State.FieldWidth = math.clamp(math.floor(bestNet.Size.X), 30, 120)
+            State.SplitAxis = "Z"; State.FieldWidth = math.clamp(math.floor(bestNet.Size.X), 30, 120)
         else
-            State.SplitAxis = "X"
-            State.FieldWidth = math.clamp(math.floor(bestNet.Size.Z), 30, 120)
+            State.SplitAxis = "X"; State.FieldWidth = math.clamp(math.floor(bestNet.Size.Z), 30, 120)
         end
         if bestFloor and (bestFloor.Position - bestNet.Position).Magnitude < 60 then
             State.FloorY = bestFloor.Position.Y + bestFloor.Size.Y * 0.5
@@ -687,84 +725,114 @@ local function isSameSideOfNet(posA, posB)
     end
 end
 
-local function getEnemyCornersForPlayer(originPos)
-    -- If court hasn't been locked or player moved >150 studs to a different court, re-detect nearest court once!
+local function getDistanceToNetLine(originPos)
+    if not State.CourtLocked then return math.huge end
+    if State.SplitAxis == "Z" then
+        return math.abs(originPos.Z - State.FieldCenter.Z)
+    else
+        return math.abs(originPos.X - State.FieldCenter.X)
+    end
+end
+
+-- Returns { DeepLeft, DeepRight, DemonCutLeft, DemonCutRight } on the ENEMY side!
+local function getEnemyTargetsForPlayer(originPos)
     if (not State.CourtLocked) or ((originPos - State.FieldCenter).Magnitude > 150) then
         local ok = findNearestCourtToPlayer()
         if not ok then
-            -- Fallback relative to where camera is looking so it NEVER aims off to (0,0,0)!
             local cam = workspace.CurrentCamera
             local fwd = cam and Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z) or Vector3.new(0, 0, -1)
             if fwd.Magnitude < 0.05 then fwd = Vector3.new(0, 0, -1) else fwd = fwd.Unit end
             local right = Vector3.new(-fwd.Z, 0, fwd.X)
-            local base = originPos + fwd * 42
+            local deepBase = originPos + fwd * 42
+            local cutBase = originPos + fwd * 8
             return {
-                base - right * 22, -- Left Corner
-                base + right * 22, -- Right Corner
-                base,              -- Deep Center
+                DeepLeft = deepBase - right * 22,
+                DeepRight = deepBase + right * 22,
+                CutLeft = cutBase - right * 26,
+                CutRight = cutBase + right * 26,
             }
         end
     end
 
     local c = State.FieldCenter
-    local hw = State.FieldWidth * 0.44  -- slightly inset (0.44 instead of 0.5) so spikes land IN-BOUNDS, not out!
-    local hl = State.FieldLength * 0.44
+    local hwDeep = State.FieldWidth * 0.44
+    local hwCut = State.FieldWidth * 0.48   -- Extreme sideline for Demon Cut!
+    local hlDeep = State.FieldLength * 0.44
+    local hlCut = 6.5                        -- Drops right over the net (6.5 studs past net)!
 
     if State.SplitAxis == "Z" then
         local playerSide = (originPos.Z >= c.Z) and 1 or -1
-        local enemyZ = c.Z - playerSide * hl
+        local enemyDeepZ = c.Z - playerSide * hlDeep
+        local enemyCutZ = c.Z - playerSide * hlCut
         return {
-            Vector3.new(c.X - hw, c.Y, enemyZ),
-            Vector3.new(c.X + hw, c.Y, enemyZ),
-            Vector3.new(c.X, c.Y, enemyZ),
+            DeepLeft = Vector3.new(c.X - hwDeep, c.Y, enemyDeepZ),
+            DeepRight = Vector3.new(c.X + hwDeep, c.Y, enemyDeepZ),
+            CutLeft = Vector3.new(c.X - hwCut, c.Y, enemyCutZ),
+            CutRight = Vector3.new(c.X + hwCut, c.Y, enemyCutZ),
         }
     else
         local playerSide = (originPos.X >= c.X) and 1 or -1
-        local enemyX = c.X - playerSide * hw
+        local enemyDeepX = c.X - playerSide * hwDeep
+        local enemyCutX = c.X - playerSide * hlCut
         return {
-            Vector3.new(enemyX, c.Y, c.Z - hl),
-            Vector3.new(enemyX, c.Y, c.Z + hl),
-            Vector3.new(enemyX, c.Y, c.Z),
+            DeepLeft = Vector3.new(enemyDeepX, c.Y, c.Z - hwDeep),
+            DeepRight = Vector3.new(enemyDeepX, c.Y, c.Z + hwDeep),
+            CutLeft = Vector3.new(enemyCutX, c.Y, c.Z - hwCut),
+            CutRight = Vector3.new(enemyCutX, c.Y, c.Z + hwCut),
         }
     end
 end
 
-local function computeSmartEnemyTargetPos(originPos)
-    local enemySpots = getEnemyCornersForPlayer(originPos)
-    if State.CornerMode == "Enemy Left" then return enemySpots[1]
-    elseif State.CornerMode == "Enemy Right" then return enemySpots[2]
+local function pickMostOpenSpot(candidates, originPos)
+    local enemies = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local r = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+            if r and (r.Position - originPos).Magnitude < 140 and (not State.CourtLocked or not isSameSideOfNet(originPos, r.Position)) then
+                table.insert(enemies, r.Position)
+            end
+        end
+    end
+    if #enemies == 0 then
+        -- Pick sharper cross angle when no enemies detected
+        local d1 = (candidates[1] - originPos).Magnitude
+        local d2 = (candidates[2] - originPos).Magnitude
+        return (d1 >= d2) and candidates[1] or candidates[2]
+    end
+    local bestSpot, bestClearance = candidates[1], -1
+    for _, spot in ipairs(candidates) do
+        local minEnemyDist = math.huge
+        for _, ePos in ipairs(enemies) do
+            local d = (spot - ePos).Magnitude
+            if d < minEnemyDist then minEnemyDist = d end
+        end
+        if minEnemyDist > bestClearance then
+            bestClearance = minEnemyDist
+            bestSpot = spot
+        end
+    end
+    return bestSpot
+end
+
+-- Computes target pos + returns isDemonCut boolean for visual color feedback
+local function computeEnemyTarget(originPos)
+    local t = getEnemyTargetsForPlayer(originPos)
+    local nearNet = getDistanceToNetLine(originPos) <= State.DemonCutDist
+
+    if State.CornerMode == "Demon Cut" or (State.DemonCutNearNet and nearNet) then
+        return pickMostOpenSpot({ t.CutLeft, t.CutRight }, originPos), true
+    elseif State.CornerMode == "Enemy Left" then
+        return t.DeepLeft, false
+    elseif State.CornerMode == "Enemy Right" then
+        return t.DeepRight, false
     elseif State.CornerMode == "Line Shot" then
-        return ((enemySpots[1] - originPos).Magnitude <= (enemySpots[2] - originPos).Magnitude) and enemySpots[1] or enemySpots[2]
+        local spot = ((t.DeepLeft - originPos).Magnitude <= (t.DeepRight - originPos).Magnitude) and t.DeepLeft or t.DeepRight
+        return spot, false
     elseif State.CornerMode == "Cross Cut" then
-        return ((enemySpots[1] - originPos).Magnitude >= (enemySpots[2] - originPos).Magnitude) and enemySpots[1] or enemySpots[2]
+        local spot = ((t.DeepLeft - originPos).Magnitude >= (t.DeepRight - originPos).Magnitude) and t.DeepLeft or t.DeepRight
+        return spot, false
     else
-        -- "Auto Smart": pick the enemy corner farthest from any opponent on the enemy half!
-        local enemies = {}
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer then
-                local r = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
-                if r and (r.Position - originPos).Magnitude < 140 and (not State.CourtLocked or not isSameSideOfNet(originPos, r.Position)) then
-                    table.insert(enemies, r.Position)
-                end
-            end
-        end
-        if #enemies == 0 then
-            return enemySpots[(math.floor(os.clock() * 0.6) % 2) + 1]
-        end
-        local bestSpot, bestClearance = enemySpots[1], -1
-        for i = 1, 2 do
-            local spot = enemySpots[i]
-            local minEnemyDist = math.huge
-            for _, ePos in ipairs(enemies) do
-                local d = (spot - ePos).Magnitude
-                if d < minEnemyDist then minEnemyDist = d end
-            end
-            if minEnemyDist > bestClearance then
-                bestClearance = minEnemyDist
-                bestSpot = spot
-            end
-        end
-        return bestSpot
+        return pickMostOpenSpot({ t.DeepLeft, t.DeepRight }, originPos), false
     end
 end
 
@@ -790,8 +858,7 @@ local function findNearestTeammatePos(originPos)
                 local sameSide = (not State.CourtLocked) or isSameSideOfNet(originPos, r.Position)
                 local d = (r.Position - originPos).Magnitude
                 if sameSide and d < bestDist and d > 3 and d < 90 then
-                    bestDist = d
-                    bestPos = r.Position
+                    bestDist = d; bestPos = r.Position
                 end
             end
         end
@@ -800,39 +867,24 @@ local function findNearestTeammatePos(originPos)
 end
 
 ---------------------------------------------------------------------
--- UI Builder (v9 Aurora Glass UI - Zero Background Loops!)
+-- UI Builder (v10 Aurora Glass UI)
 ---------------------------------------------------------------------
 local ScreenGui = trackInst(Instance.new("ScreenGui"))
-ScreenGui.Name = "VBLHubV9"
-ScreenGui.ResetOnSpawn = false
-ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.Parent = guiParent
+ScreenGui.Name = "VBLHubV10"; ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; ScreenGui.Parent = guiParent
 
--- CoreGui HandleAdornments for Aim Line & Landing Ring (ZERO parts in Workspace! Never blocks ball!)
-local AdornFolder = Instance.new("Folder")
-AdornFolder.Name = "VBLAdornments"
-AdornFolder.Parent = ScreenGui
+local AdornFolder = Instance.new("Folder"); AdornFolder.Name = "VBLAdornments"; AdornFolder.Parent = ScreenGui
 
 local AimLineAdorn = Instance.new("LineHandleAdornment")
-AimLineAdorn.Name = "VBLAimLine"
-AimLineAdorn.Adornee = workspace.Terrain
-AimLineAdorn.Thickness = 4
-AimLineAdorn.Color3 = Color3.fromRGB(0, 240, 190)
-AimLineAdorn.Transparency = 0.2
-AimLineAdorn.AlwaysOnTop = true
-AimLineAdorn.Visible = false
-AimLineAdorn.Parent = AdornFolder
+AimLineAdorn.Name = "VBLAimLine"; AimLineAdorn.Adornee = workspace.Terrain
+AimLineAdorn.Thickness = 4; AimLineAdorn.Color3 = Color3.fromRGB(0, 240, 190)
+AimLineAdorn.Transparency = 0.2; AimLineAdorn.AlwaysOnTop = true; AimLineAdorn.Visible = false; AimLineAdorn.Parent = AdornFolder
 
 local LandingRingAdorn = Instance.new("CylinderHandleAdornment")
-LandingRingAdorn.Name = "VBLLandingRing"
-LandingRingAdorn.Adornee = workspace.Terrain
-LandingRingAdorn.Height = 0.08
-LandingRingAdorn.Radius = 2.6
-LandingRingAdorn.InnerRadius = 2.1
-LandingRingAdorn.Color3 = Color3.fromRGB(0, 240, 190)
-LandingRingAdorn.Transparency = 0.35
-LandingRingAdorn.Visible = false
-LandingRingAdorn.Parent = AdornFolder
+LandingRingAdorn.Name = "VBLLandingRing"; LandingRingAdorn.Adornee = workspace.Terrain
+LandingRingAdorn.Height = 0.08; LandingRingAdorn.Radius = 2.6; LandingRingAdorn.InnerRadius = 2.1
+LandingRingAdorn.Color3 = Color3.fromRGB(0, 240, 190); LandingRingAdorn.Transparency = 0.35
+LandingRingAdorn.Visible = false; LandingRingAdorn.Parent = AdornFolder
 
 local function addCorner(inst, radius)
     local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, radius or 10); c.Parent = inst; return c
@@ -926,9 +978,9 @@ Title.Text = "VBL HUB"; Title.TextColor3 = Color3.fromRGB(242, 248, 255)
 Title.TextSize = 16; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZIndex = 3; Title.Parent = TopBar
 
 local SubTitle = Instance.new("TextLabel")
-SubTitle.Size = UDim2.fromOffset(280, 14); SubTitle.Position = UDim2.fromOffset(58, 30)
+SubTitle.Size = UDim2.fromOffset(310, 14); SubTitle.Position = UDim2.fromOffset(58, 30)
 SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamSemibold
-SubTitle.Text = "VOLLEYBALL LEGENDS  •  AURORA v9 (NO-LAG)"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
+SubTitle.Text = "DEMON CUT  •  1x AUTO SET  •  GOAL FX & BUNDLES v10"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
 SubTitle.TextSize = 10; SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.ZIndex = 3; SubTitle.Parent = TopBar
 
 local StatusPill = Instance.new("Frame")
@@ -939,7 +991,7 @@ addCorner(StatusPill, 12); addStroke(StatusPill, Color3.fromRGB(0, 235, 175), 1,
 
 local StatusTxt = Instance.new("TextLabel")
 StatusTxt.Size = UDim2.fromScale(1, 1); StatusTxt.BackgroundTransparency = 1
-StatusTxt.Font = Enum.Font.GothamBold; StatusTxt.Text = "● 60 FPS"
+StatusTxt.Font = Enum.Font.GothamBold; StatusTxt.Text = "● NO-CAM"
 StatusTxt.TextColor3 = Color3.fromRGB(0, 240, 185); StatusTxt.TextSize = 10; StatusTxt.ZIndex = 4; StatusTxt.Parent = StatusPill
 
 local MinBtn = Instance.new("TextButton")
@@ -984,7 +1036,7 @@ FloatingToggle.MouseButton1Click:Connect(function() setMenuVisible(not isMenuOpe
 
 table.insert(Threads, task.spawn(function()
     local splash = Instance.new("Frame")
-    splash.Size = UDim2.fromOffset(290, 84); splash.AnchorPoint = Vector2.new(0.5, 0.5)
+    splash.Size = UDim2.fromOffset(300, 84); splash.AnchorPoint = Vector2.new(0.5, 0.5)
     splash.Position = UDim2.new(0.5, 0, 0.5, 0); splash.BackgroundColor3 = Color3.fromRGB(10, 14, 24)
     splash.BackgroundTransparency = 1; splash.ZIndex = 20; splash.Parent = ScreenGui
     addCorner(splash, 16)
@@ -995,13 +1047,13 @@ table.insert(Threads, task.spawn(function()
     local sText = Instance.new("TextLabel")
     sText.Size = UDim2.new(1, 0, 0, 34); sText.Position = UDim2.fromOffset(0, 15)
     sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
-    sText.Text = "VBL HUB v9"; sText.TextColor3 = Color3.fromRGB(242, 250, 255)
+    sText.Text = "VBL HUB v10"; sText.TextColor3 = Color3.fromRGB(242, 250, 255)
     sText.TextSize = 25; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
 
     local sSub = Instance.new("TextLabel")
     sSub.Size = UDim2.new(1, 0, 0, 18); sSub.Position = UDim2.fromOffset(0, 50)
     sSub.BackgroundTransparency = 1; sSub.Font = Enum.Font.GothamBold
-    sSub.Text = "ZERO-LAG  •  CAMERA SPIKE AIM"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
+    sSub.Text = "DEMON CUT  •  1x AUTO SET  •  BUNDLES"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
     sSub.TextSize = 11; sSub.TextTransparency = 1; sSub.ZIndex = 21; sSub.Parent = splash
 
     TweenService:Create(splash, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.04 }):Play()
@@ -1140,13 +1192,13 @@ local function addSliderRow(parentPage, labelText, minVal, maxVal, initialVal, c
 end
 
 ---------------------------------------------------------------------
--- Tab 1: Balls & FX (Deep Subfolder VBL Asset Scanner!)
+-- Tab 1: Goal FX, Bundles & Ball Skins (Strict VBL Scanner!)
 ---------------------------------------------------------------------
-local CatalogPage = createTab("Balls & FX", "✦")
+local CatalogPage = createTab("Goals & Bundles", "✦")
 
 local SearchBox = Instance.new("TextBox")
 SearchBox.Size = UDim2.new(1, -196, 0, 30); SearchBox.BackgroundColor3 = Color3.fromRGB(16, 22, 36)
-SearchBox.PlaceholderText = "Search VBL Ball Skins, Score FX..."; SearchBox.PlaceholderColor3 = Color3.fromRGB(115, 135, 165)
+SearchBox.PlaceholderText = "Search Goal FX, Bundles, Balls..."; SearchBox.PlaceholderColor3 = Color3.fromRGB(115, 135, 165)
 SearchBox.Text = ""; SearchBox.TextColor3 = Color3.fromRGB(235, 250, 245); SearchBox.Font = Enum.Font.Gotham
 SearchBox.TextSize = 12; SearchBox.ClearTextOnFocus = false; SearchBox.Parent = CatalogPage
 addCorner(SearchBox, 8); addStroke(SearchBox, Color3.fromRGB(42, 58, 90), 1, 0.4)
@@ -1154,7 +1206,7 @@ addCorner(SearchBox, 8); addStroke(SearchBox, Color3.fromRGB(42, 58, 90), 1, 0.4
 local ScanBtn = Instance.new("TextButton")
 ScanBtn.Size = UDim2.fromOffset(92, 30); ScanBtn.Position = UDim2.new(1, -188, 0, 0)
 ScanBtn.BackgroundColor3 = Color3.fromRGB(0, 185, 235); ScanBtn.Font = Enum.Font.GothamBold
-ScanBtn.Text = "Deep Scan"; ScanBtn.TextColor3 = Color3.fromRGB(10, 14, 22); ScanBtn.TextSize = 11
+ScanBtn.Text = "Scan Game"; ScanBtn.TextColor3 = Color3.fromRGB(10, 14, 22); ScanBtn.TextSize = 11
 ScanBtn.Parent = CatalogPage; addCorner(ScanBtn, 8)
 
 local ResetAllBtn = Instance.new("TextButton")
@@ -1167,7 +1219,7 @@ ResetAllBtn.MouseButton1Click:Connect(clearAllVisuals)
 local ScanInfoLbl = Instance.new("TextLabel")
 ScanInfoLbl.Size = UDim2.new(1, -8, 0, 16); ScanInfoLbl.Position = UDim2.fromOffset(4, 33)
 ScanInfoLbl.BackgroundTransparency = 1; ScanInfoLbl.Font = Enum.Font.GothamSemibold
-ScanInfoLbl.Text = "Scanning ReplicatedStorage subfolders..."
+ScanInfoLbl.Text = "Scanning Goal FX, Bundles & Ball Skins..."
 ScanInfoLbl.TextColor3 = Color3.fromRGB(130, 160, 195); ScanInfoLbl.TextSize = 10
 ScanInfoLbl.TextXAlignment = Enum.TextXAlignment.Left; ScanInfoLbl.Parent = CatalogPage
 
@@ -1213,12 +1265,11 @@ local function createFilterPill(label, catKey)
 end
 
 createFilterPill("All", "All")
+createFilterPill("Goal FX", "GoalFX")
+createFilterPill("Bundles", "Bundle")
 createFilterPill("Ball Skins", "BallSkin")
-createFilterPill("Score FX", "ScoreFX")
 createFilterPill("Ball FX", "BallFX")
 createFilterPill("Avatar", "Avatar")
-createFilterPill("Auras", "Aura")
-createFilterPill("Trails", "Trail")
 
 local function addCatalogCard(item)
     local accent = item.Primary or Color3.fromRGB(0, 235, 185)
@@ -1249,18 +1300,18 @@ local function addCatalogCard(item)
     subLbl.Text = item.Category; subLbl.TextColor3 = Color3.fromRGB(135, 158, 190)
     subLbl.TextSize = 10; subLbl.TextXAlignment = Enum.TextXAlignment.Left; subLbl.Parent = card
 
+    local btnText = (item.Category == "GoalFX") and "Equip & Test" or ((item.Category == "Bundle") and "Equip Bundle" or "Equip")
     local applyBtn = Instance.new("TextButton")
     applyBtn.Size = UDim2.new(1, -28, 0, 25); applyBtn.Position = UDim2.fromOffset(21, 57)
     applyBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255); applyBtn.Font = Enum.Font.GothamBold
-    applyBtn.Text = (item.Category == "ScoreFX") and "Equip & Test" or "Equip"
-    applyBtn.TextColor3 = Color3.fromRGB(9, 13, 22); applyBtn.TextSize = 11; applyBtn.Parent = card
+    applyBtn.Text = btnText; applyBtn.TextColor3 = Color3.fromRGB(9, 13, 22); applyBtn.TextSize = 11; applyBtn.Parent = card
     addCorner(applyBtn, 7); addGradient(applyBtn, Color3.fromRGB(0, 235, 185), Color3.fromRGB(70, 155, 255), 0)
 
     applyBtn.MouseButton1Click:Connect(function()
         applyCatalogItem(item)
         applyBtn.Text = "Applied ✓"
         task.delay(0.9, function()
-            if applyBtn and applyBtn.Parent then applyBtn.Text = (item.Category == "ScoreFX") and "Equip & Test" or "Equip" end
+            if applyBtn and applyBtn.Parent then applyBtn.Text = btnText end
         end)
     end)
 
@@ -1269,48 +1320,104 @@ end
 
 for _, item in ipairs(CatalogItems) do addCatalogCard(item) end
 
--- Deep Single-Pass Non-Blocking Subfolder Scanner (Descends into Balls/Skins/Rarity & Effects/Visuals!)
+-- STRICT Scanner: Goal/Score FX + Bundles + Ball Skins ONLY (Excludes character/style/ability FX!)
 local scannedKeys = {}
-local totalFoundBalls, totalFoundFX = 0, 0
+local foundGoals, foundBundles, foundBalls = 0, 0, 0
 local scanningNow = false
 
-local function runDeepVBLScan()
+local EXCLUDED_CHAR_KEYWORDS = {
+    "character", "ability", "abilities", "style", "styles", "player", "aura",
+    "footstep", "sprint", "walk", "run", "jump", "dive", "block", "rig", "humanoid", "emote", "title"
+}
+
+local function hasExcludedCharKeyword(pathLower)
+    for _, kw in ipairs(EXCLUDED_CHAR_KEYWORDS) do
+        if string.find(pathLower, kw, 1, true) then return true end
+    end
+    return false
+end
+
+local function runStrictVBLScan()
     if scanningNow then return end
     scanningNow = true
     ScanBtn.Text = "Scanning..."
 
     table.insert(Threads, task.spawn(function()
-        local topFolders = {}
-        for _, ch in ipairs(ReplicatedStorage:GetChildren()) do
-            if #topFolders < 5 then table.insert(topFolders, ch.Name) end
-        end
-
         local descendants = ReplicatedStorage:GetDescendants()
         for idx, obj in ipairs(descendants) do
-            -- Yield every 450 objects so the phone NEVER stutters during scanning!
             if idx % 450 == 0 then task.wait() end
 
             local parent = obj.Parent
             if parent and (parent:IsA("Folder") or parent:IsA("Configuration") or parent == ReplicatedStorage) and #obj.Name > 1 then
                 local fullLower = string.lower(obj:GetFullName())
+                local objLower = string.lower(obj.Name)
                 local parentName = parent.Name
+                local parentLower = string.lower(parentName)
 
-                -- 1) Ball Skin Candidates (inside any folder path mentioning ball / skin / cosmetic, excluding humanoids/rigs)
-                local isBallPath = string.find(fullLower, "ball", 1, true) ~= nil or string.find(fullLower, "skin", 1, true) ~= nil
-                local isEffectPath = string.find(fullLower, "effect", 1, true) ~= nil
-                    or string.find(fullLower, "vfx", 1, true) ~= nil
-                    or string.find(fullLower, "score", 1, true) ~= nil
-                    or string.find(fullLower, "goal", 1, true) ~= nil
-                    or string.find(fullLower, "visual", 1, true) ~= nil
-                    or string.find(fullLower, "explosion", 1, true) ~= nil
-                    or string.find(fullLower, "celebrat", 1, true) ~= nil
+                -- 1) BUNDLES (Folders / Models / Configurations inside Bundles / Packs / Shop Bundles)
+                local isBundlePath = string.find(parentLower, "bundle", 1, true) ~= nil
+                    or string.find(objLower, "bundle", 1, true) ~= nil
+                    or (string.find(fullLower, "bundle", 1, true) ~= nil and parentLower ~= "replicatedstorage")
 
-                if isBallPath and not isEffectPath and totalFoundBalls < 80 then
+                -- 2) STRICT GOAL / SCORE EFFECTS (Only score / goal / explosion / celebration / finisher / Effects.Visuals!)
+                local isGoalPath = string.find(fullLower, "scoreeffect", 1, true) ~= nil
+                    or string.find(fullLower, "goaleffect", 1, true) ~= nil
+                    or string.find(fullLower, "score_effect", 1, true) ~= nil
+                    or string.find(fullLower, "goal_effect", 1, true) ~= nil
+                    or string.find(parentLower, "score", 1, true) ~= nil
+                    or string.find(parentLower, "goal", 1, true) ~= nil
+                    or string.find(parentLower, "explosion", 1, true) ~= nil
+                    or string.find(parentLower, "celebrat", 1, true) ~= nil
+                    or string.find(parentLower, "finisher", 1, true) ~= nil
+                    or (string.find(fullLower, "effects.visuals", 1, true) ~= nil)
+
+                -- 3) STRICT BALL SKINS
+                local isBallPath = (string.find(parentLower, "ball", 1, true) ~= nil
+                    or string.find(fullLower, "balls.", 1, true) ~= nil
+                    or string.find(fullLower, "ballskins", 1, true) ~= nil)
+                    and not isGoalPath and not isBundlePath
+
+                if isBundlePath and foundBundles < 60 then
+                    if (obj:IsA("Folder") or obj:IsA("Model") or obj:IsA("Configuration")) and #obj:GetChildren() > 0 then
+                        local key = "bundle_" .. parentName .. "_" .. obj.Name
+                        if not scannedKeys[key] then
+                            scannedKeys[key] = true
+                            foundBundles += 1
+                            addCatalogCard({
+                                Id = key,
+                                Name = obj.Name,
+                                Category = "Bundle",
+                                Rarity = "BUNDLE",
+                                Primary = Color3.fromRGB(190, 95, 255),
+                                Template = obj,
+                            })
+                        end
+                    end
+                elseif isGoalPath and not hasExcludedCharKeyword(fullLower) and foundGoals < 80 then
+                    local hasVFX = obj:IsA("ParticleEmitter") or obj:IsA("Beam")
+                        or ((obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Attachment") or obj:IsA("Folder"))
+                            and (obj:FindFirstChildWhichIsA("ParticleEmitter", true) ~= nil or obj:FindFirstChildWhichIsA("Beam", true) ~= nil))
+                    if hasVFX then
+                        local key = "goal_" .. parentName .. "_" .. obj.Name
+                        if not scannedKeys[key] then
+                            scannedKeys[key] = true
+                            foundGoals += 1
+                            addCatalogCard({
+                                Id = key,
+                                Name = obj.Name,
+                                Category = "GoalFX",
+                                Rarity = parentName,
+                                Primary = Color3.fromRGB(255, 175, 55),
+                                Template = obj,
+                            })
+                        end
+                    end
+                elseif isBallPath and not hasExcludedCharKeyword(fullLower) and foundBalls < 80 then
                     if (obj:IsA("Model") or obj:IsA("MeshPart") or obj:IsA("Part")) and not obj:FindFirstChildOfClass("Humanoid") then
                         local key = "ball_" .. parentName .. "_" .. obj.Name
                         if not scannedKeys[key] then
                             scannedKeys[key] = true
-                            totalFoundBalls += 1
+                            foundBalls += 1
                             addCatalogCard({
                                 Id = key,
                                 Name = obj.Name,
@@ -1321,52 +1428,41 @@ local function runDeepVBLScan()
                             })
                         end
                     end
-                elseif isEffectPath and totalFoundFX < 80 then
-                    local hasParticles = obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam")
-                        or ((obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Attachment") or obj:IsA("Folder")) and obj:FindFirstChildWhichIsA("ParticleEmitter", true) ~= nil)
-                    if hasParticles then
-                        local key = "fx_" .. parentName .. "_" .. obj.Name
-                        if not scannedKeys[key] then
-                            scannedKeys[key] = true
-                            totalFoundFX += 1
-                            addCatalogCard({
-                                Id = key,
-                                Name = obj.Name,
-                                Category = "ScoreFX",
-                                Rarity = parentName,
-                                Primary = Color3.fromRGB(255, 175, 55),
-                                Template = obj,
-                            })
-                        end
-                    end
                 end
             end
         end
 
-        ScanInfoLbl.Text = string.format("Found: %d Ball Skins, %d Score/VFX  |  RS: %s", totalFoundBalls, totalFoundFX, table.concat(topFolders, ", "))
-        ScanBtn.Text = "Deep Scan"
+        ScanInfoLbl.Text = string.format("Found: %d Goal FX  •  %d Bundles  •  %d Ball Skins", foundGoals, foundBundles, foundBalls)
+        ScanBtn.Text = "Scan Game"
         scanningNow = false
         refreshCatalogVisibility()
     end))
 end
 
-ScanBtn.MouseButton1Click:Connect(runDeepVBLScan)
-runDeepVBLScan()
+ScanBtn.MouseButton1Click:Connect(runStrictVBLScan)
+runStrictVBLScan()
 SearchBox:GetPropertyChangedSignal("Text"):Connect(refreshCatalogVisibility)
 
 ---------------------------------------------------------------------
--- Tab 2: Auto & Aim (Real Camera Spike Flick + Nearest Multi-Court!)
+-- Tab 2: Corner (No Camera!), Demon Cut & 1x Auto Set
 ---------------------------------------------------------------------
-local AutoPage = createTab("Auto & Aim", "◎")
+local AutoPage = createTab("Auto & Cut", "◎")
 local AutoLayout = Instance.new("UIListLayout"); AutoLayout.Padding = UDim.new(0, 7); AutoLayout.Parent = AutoPage
 
-local setAutoCornerUI = addToggleRow(AutoPage, "Smart Enemy Corner (Key: G)", State.AutoCornerEnabled, function(v)
+local setAutoCornerUI = addToggleRow(AutoPage, "Auto Corner (No Camera Turn! Key: G)", State.AutoCornerEnabled, function(v)
     State.AutoCornerEnabled = v
     if v then findNearestCourtToPlayer() end
 end)
 
-addToggleRow(AutoPage, "Camera Flick on Spike (Real VBL Aim!)", State.SpikeCameraFlick, function(v) State.SpikeCameraFlick = v end)
-local setAutoSetUI = addToggleRow(AutoPage, "Auto Set Teammate (Key: F)", State.AutoSetEnabled, function(v) State.AutoSetEnabled = v end)
+addToggleRow(AutoPage, "Auto Demon Cut When Near Net", State.DemonCutNearNet, function(v)
+    State.DemonCutNearNet = v
+end)
+
+local setAutoSetUI = addToggleRow(AutoPage, "Auto Set (1x Single Hit! Key: F)", State.AutoSetEnabled, function(v)
+    State.AutoSetEnabled = v
+    SetLatch.HasSetThisFlight = false
+end)
+
 local setAutoReceiveUI = addToggleRow(AutoPage, "Auto Move to Ball (Auto Receive)", State.AutoReceiveEnabled, function(v) State.AutoReceiveEnabled = v end)
 addToggleRow(AutoPage, "Auto Jump (Spike Timing)", State.AutoJumpEnabled, function(v) State.AutoJumpEnabled = v end)
 
@@ -1374,7 +1470,7 @@ do
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, -6, 0, 40); row.BackgroundColor3 = Color3.fromRGB(16, 22, 36); row.BorderSizePixel = 0; row.Parent = AutoPage
     addCorner(row, 10); addStroke(row, Color3.fromRGB(42, 58, 90), 1, 0.45)
-    local modes = { "Auto Smart", "Line Shot", "Cross Cut", "Enemy Left", "Enemy Right" }
+    local modes = { "Auto Smart", "Demon Cut", "Line Shot", "Cross Cut", "Enemy Left", "Enemy Right" }
     local modeIdx = 1
 
     local modeBtn = Instance.new("TextButton")
@@ -1416,13 +1512,14 @@ do
     end)
 end
 
-addSliderRow(AutoPage, "Spike Trigger Range (Studs)", 8, 28, State.HitRange, function(v) State.HitRange = v end)
-addSliderRow(AutoPage, "Spike Downward Tilt (Deg)", 0, 24, State.SpikeDownTilt, function(v) State.SpikeDownTilt = v end)
+addSliderRow(AutoPage, "Demon Cut Net Distance", 8, 25, State.DemonCutDist, function(v) State.DemonCutDist = v end)
+addSliderRow(AutoPage, "1x Auto Set Trigger Range", 8, 22, State.SetTriggerRange, function(v) State.SetTriggerRange = v end)
+addSliderRow(AutoPage, "Spike Trigger Range", 8, 28, State.HitRange, function(v) State.HitRange = v end)
 addSliderRow(AutoPage, "Court Width", 30, 120, State.FieldWidth, function(v) State.FieldWidth = v end)
 addSliderRow(AutoPage, "Court Length", 50, 160, State.FieldLength, function(v) State.FieldLength = v end)
 
 ---------------------------------------------------------------------
--- Tab 3: ESP & Hitbox (Clean Adornments - Zero Clutter Under Ball!)
+-- Tab 3: ESP & Hitbox
 ---------------------------------------------------------------------
 local EspPage = createTab("ESP & Hitbox", "◈")
 local EspLayout = Instance.new("UIListLayout"); EspLayout.Padding = UDim.new(0, 7); EspLayout.Parent = EspPage
@@ -1457,12 +1554,11 @@ end))
 addToggleRow(EspPage, "Ball Hitbox Expander (No-Lag)", State.HitboxEnabled, function(v) State.HitboxEnabled = v; syncBallHitboxesNow() end)
 addSliderRow(EspPage, "Ball Hitbox Size", 4, 24, State.HitboxSize, function(v) State.HitboxSize = v; refreshExistingBoxProps() end)
 addSliderRow(EspPage, "Hitbox Invisibility (%)", 50, 100, math.floor(State.HitboxTransparency * 100), function(v)
-    State.HitboxTransparency = v / 100
-    refreshExistingBoxProps()
+    State.HitboxTransparency = v / 100; refreshExistingBoxProps()
 end)
 addToggleRow(EspPage, "Opponent & Teammate ESP", State.PlayerEspEnabled, function(v) State.PlayerEspEnabled = v; refreshPlayerEsp() end)
 addToggleRow(EspPage, "Subtle Aim Direction Line", State.AimLineEnabled, function(v) State.AimLineEnabled = v end)
-addToggleRow(EspPage, "Subtle Floor Landing Ring (Optional)", State.LandingRingEnabled, function(v) State.LandingRingEnabled = v end)
+addToggleRow(EspPage, "Subtle Floor Landing Ring", State.LandingRingEnabled, function(v) State.LandingRingEnabled = v end)
 
 ---------------------------------------------------------------------
 -- Tab 4: Movement & Quick HUD
@@ -1487,7 +1583,6 @@ addSliderRow(MovePage, "JumpPower Value", 50, 120, State.JumpPower, function(v) 
 addToggleRow(MovePage, "Smooth Aim Guard (Anti-Snap)", State.SmoothAimGuard, function(v) State.SmoothAimGuard = v end)
 addToggleRow(MovePage, "Safe Hitbox Cap (Max 16)", State.SafeHitboxCap, function(v) State.SafeHitboxCap = v; refreshExistingBoxProps() end)
 
--- Mobile Quick-Action Floating Buttons (CRN / SET / RCV)
 local QuickBar = Instance.new("Frame")
 QuickBar.Name = "VBLQuickBar"; QuickBar.Size = UDim2.fromOffset(56, 106)
 QuickBar.Position = UDim2.new(0, 16, 0.42, 36); QuickBar.BackgroundTransparency = 1
@@ -1496,6 +1591,7 @@ QuickBar.Visible = State.QuickButtonsEnabled; QuickBar.ZIndex = 10; QuickBar.Par
 local QuickLayout = Instance.new("UIListLayout")
 QuickLayout.Padding = UDim.new(0, 6); QuickLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center; QuickLayout.Parent = QuickBar
 
+local QuickSyncers = {}
 local function makeQuickPill(shortName, getVal, onToggle)
     local b = Instance.new("TextButton")
     b.Size = UDim2.fromOffset(54, 30); b.BackgroundColor3 = Color3.fromRGB(14, 20, 34)
@@ -1511,6 +1607,7 @@ local function makeQuickPill(shortName, getVal, onToggle)
     end
     sync()
     b.MouseButton1Click:Connect(function() onToggle(); sync() end)
+    QuickSyncers[shortName] = sync
 end
 
 makeQuickPill("CRN", function() return State.AutoCornerEnabled end, function()
@@ -1519,7 +1616,9 @@ makeQuickPill("CRN", function() return State.AutoCornerEnabled end, function()
     setAutoCornerUI(State.AutoCornerEnabled)
 end)
 makeQuickPill("SET", function() return State.AutoSetEnabled end, function()
-    State.AutoSetEnabled = not State.AutoSetEnabled; setAutoSetUI(State.AutoSetEnabled)
+    State.AutoSetEnabled = not State.AutoSetEnabled
+    SetLatch.HasSetThisFlight = false
+    setAutoSetUI(State.AutoSetEnabled)
 end)
 makeQuickPill("RCV", function() return State.AutoReceiveEnabled end, function()
     State.AutoReceiveEnabled = not State.AutoReceiveEnabled; setAutoReceiveUI(State.AutoReceiveEnabled)
@@ -1530,12 +1629,11 @@ addToggleRow(MovePage, "Show Mobile Quick Buttons (CRN/SET/RCV)", State.QuickBut
 end)
 
 ---------------------------------------------------------------------
--- Ultra-Light RenderStepped Loop (O(1) Cached Balls, Real Camera Spike Flick!)
+-- Ultra-Light RenderStepped Loop (NO Camera Turn + Demon Cut + 1x Auto Set)
 ---------------------------------------------------------------------
 local lastJumpTime = 0
 
 trackConn(RunService.RenderStepped:Connect(function()
-    -- 1. Sync active ball hitbox CFrames (O(1) - typically 1 ball!)
     if State.HitboxEnabled then
         for ballPart, box in pairs(TrackedBallBoxes) do
             if ballPart and ballPart.Parent and box and box.Parent then
@@ -1560,7 +1658,6 @@ trackConn(RunService.RenderStepped:Connect(function()
 
     local closestBall, closestBallDist = getClosestCachedBall(root.Position)
 
-    -- 2. Optional subtle CoreGui Floor Landing Ring (OFF by default, 0 Workspace parts!)
     if closestBall then
         local floorY = (State.FloorY ~= 0) and State.FloorY or (root.Position.Y - 3)
         local landPos = predictBallLanding(closestBall, floorY)
@@ -1586,49 +1683,57 @@ trackConn(RunService.RenderStepped:Connect(function()
                 hum.Jump = true
             end
         end
+
+        -- STRICT 1x SINGLE-SHOT AUTO SET:
+        -- Reset latch ONLY when the ball clearly leaves the zone (dist > SetTriggerRange + 9) or is a different ball
+        if SetLatch.Ball ~= closestBall then
+            SetLatch.Ball = closestBall
+            SetLatch.HasSetThisFlight = false
+        elseif SetLatch.HasSetThisFlight and closestBallDist > (State.SetTriggerRange + 9) then
+            SetLatch.HasSetThisFlight = false
+        end
+
+        if State.AutoSetEnabled and not SetLatch.HasSetThisFlight and closestBallDist <= State.SetTriggerRange then
+            local vel = closestBall.AssemblyLinearVelocity
+            local toPlayer = (root.Position - closestBall.Position)
+            -- Only trigger when ball is actually flying toward the player (or dropping onto player), NEVER after hitting away!
+            local approaching = (vel.Magnitude < 2) or (toPlayer:Dot(vel) > -4) or (vel.Y < 1)
+            if approaching and (os.clock() - SetLatch.LastSetClock) > 0.45 then
+                SetLatch.HasSetThisFlight = true
+                SetLatch.LastSetClock = os.clock()
+                triggerSetActionOnce()
+            end
+        end
     else
         LandingRingAdorn.Visible = false
     end
 
-    -- 3. Real VBL Spike Auto-Corner & Auto-Set (Camera + Character Flick ONLY during Airborne Impact Window!)
+    -- Auto Corner + Demon Cut Near Net (CHARACTER ONLY - CAMERA IS NEVER TOUCHED!)
     local humState = hum:GetState()
     local isAirborne = (humState == Enum.HumanoidStateType.Jumping or humState == Enum.HumanoidStateType.Freefall)
-    local inImpactWindow = isAirborne and (closestBall ~= nil) and (closestBallDist <= State.HitRange)
+    local inSpikeWindow = isAirborne and (closestBall ~= nil) and (closestBallDist <= State.HitRange)
     local alignedThisFrame = false
 
     if State.AutoCornerEnabled then
-        local targetPos = computeSmartEnemyTargetPos(root.Position)
+        local targetPos, isDemonCut = computeEnemyTarget(root.Position)
         local flat = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
         local dir = (flat.Magnitude > 0.1) and flat.Unit or Vector3.new(0, 0, -1)
 
         if State.AimLineEnabled then
             AimLineAdorn.Visible = true
-            AimLineAdorn.Color3 = inImpactWindow and Color3.fromRGB(255, 215, 55) or Color3.fromRGB(0, 240, 190)
-            AimLineAdorn.Length = math.min(flat.Magnitude, 26)
+            -- Purple/Magenta line = Demon Cut active near net! Mint/Gold = Deep Corner!
+            AimLineAdorn.Color3 = isDemonCut and Color3.fromRGB(225, 75, 255) or (inSpikeWindow and Color3.fromRGB(255, 215, 55) or Color3.fromRGB(0, 240, 190))
+            AimLineAdorn.Length = math.min(flat.Magnitude, 24)
             AimLineAdorn.CFrame = CFrame.lookAt(root.Position + Vector3.new(0, 0.4, 0), root.Position + Vector3.new(0, 0.4, 0) + dir)
         else
             AimLineAdorn.Visible = false
         end
 
-        if inImpactWindow then
+        if inSpikeWindow then
             hum.AutoRotate = false
-            local alpha = State.SmoothAimGuard and 0.42 or 1
+            local alpha = State.SmoothAimGuard and 0.48 or 1
             local targetRootCF = CFrame.lookAt(root.Position, root.Position + dir)
             root.CFrame = (alpha < 1) and root.CFrame:Lerp(targetRootCF, alpha) or targetRootCF
-
-            -- VBL reads Camera orientation on spike impact! Flick camera smoothly while preserving camera distance from head:
-            if State.SpikeCameraFlick then
-                local cam = workspace.CurrentCamera
-                local head = char:FindFirstChild("Head") or root
-                if cam then
-                    local dist = (cam.CFrame.Position - head.Position).Magnitude
-                    local pitchRad = math.rad(State.SpikeDownTilt)
-                    local aimVec = (dir * math.cos(pitchRad) - Vector3.new(0, math.sin(pitchRad), 0)).Unit
-                    local desiredCamPos = head.Position - aimVec * math.max(dist, 6)
-                    local desiredCamCF = CFrame.lookAt(desiredCamPos, head.Position + aimVec * 20)
-                    cam.CFrame = (alpha < 1) and cam.CFrame:Lerp(desiredCamCF, alpha) or desiredCamCF
-                end
-            end
             alignedThisFrame = true
         end
     elseif State.AutoSetEnabled then
@@ -1639,15 +1744,15 @@ trackConn(RunService.RenderStepped:Connect(function()
         if State.AimLineEnabled then
             AimLineAdorn.Visible = true
             AimLineAdorn.Color3 = Color3.fromRGB(0, 185, 255)
-            AimLineAdorn.Length = 16
-            AimLineAdorn.CFrame = CFrame.lookAt(root.Position + Vector3.new(0, 1.5, 0), root.Position + Vector3.new(0, 1.5, 0) + dir)
+            AimLineAdorn.Length = 15
+            AimLineAdorn.CFrame = CFrame.lookAt(root.Position + Vector3.new(0, 1.4, 0), root.Position + Vector3.new(0, 1.4, 0) + dir)
         else
             AimLineAdorn.Visible = false
         end
 
-        if closestBall and closestBallDist <= State.HitRange then
+        if closestBall and closestBallDist <= State.SetTriggerRange then
             hum.AutoRotate = false
-            local alpha = State.SmoothAimGuard and 0.38 or 1
+            local alpha = State.SmoothAimGuard and 0.42 or 1
             local targetRootCF = CFrame.lookAt(root.Position, root.Position + dir)
             root.CFrame = (alpha < 1) and root.CFrame:Lerp(targetRootCF, alpha) or targetRootCF
             alignedThisFrame = true
@@ -1668,10 +1773,13 @@ trackConn(UserInputService.InputBegan:Connect(function(input, gp)
         State.AutoCornerEnabled = not State.AutoCornerEnabled
         if State.AutoCornerEnabled then findNearestCourtToPlayer() end
         setAutoCornerUI(State.AutoCornerEnabled)
+        if QuickSyncers.CRN then QuickSyncers.CRN() end
     elseif input.KeyCode == State.SetKey then
         State.AutoSetEnabled = not State.AutoSetEnabled
+        SetLatch.HasSetThisFlight = false
         setAutoSetUI(State.AutoSetEnabled)
+        if QuickSyncers.SET then QuickSyncers.SET() end
     end
 end))
 
-switchTab("Balls & FX")
+switchTab("Goals & Bundles")
