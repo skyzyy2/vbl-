@@ -1,9 +1,9 @@
--- VBL HUB v14 (Luau) - Ultra-FPS Performance, Legit Corners, 1x Mobile Set, Goal FX & FFlags
--- Updates in v14:
--- 1) REMOVED AUTO BLOCK: Cleaned up unused Auto Block logic & UI
--- 2) ULTRA-FPS OPTIMIZATIONS: Cached player HumanoidRootParts, 0.12s throttled target solver, 0.2s throttled HUD, early exit when idle
--- 3) YIELDING SCORE LISTENER: Startup score watcher yields cleanly so zero frame drops on inject
--- 4) FULL VBL COURT + LEGIT CORNERS + 1x MOBILE-SAFE SET + FFLAGS FPS BOOST
+-- VBL HUB v15 (Luau) - True Zero-Lag, Auto ShiftLock Corners (Zero 360 Spin) & Working Mobile Auto Set
+-- Fixes in v15:
+-- 1) TRUE ZERO LAG: Removed ALL workspace:GetDescendants() loops, welded Ball Hitbox (0 RenderStepped cost!), throttled HUD/solver
+-- 2) ZERO 360° SPIN: Shortest-arc yaw turn + locked once on jump takeoff + clamped ±65° forward into enemy half
+-- 3) AUTO SHIFTLOCK CORNERS: Automatically toggles ShiftLock on jump-spike (or RotationType.CameraRelative) & restores on land
+-- 4) WORKING MOBILE AUTO SET: Finds Set button by button/parent/label, fires MouseButton1Down + TouchTap + Activated (no PC HUD!)
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -40,8 +40,8 @@ local function getGuiParent()
 end
 
 local guiParent = getGuiParent()
-local UI_NAME = "VBLHubV14"
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", UI_NAME }) do
+local UI_NAME = "VBLHubV15"
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", UI_NAME }) do
     local old = guiParent:FindFirstChild(oldName)
     if old then pcall(function() old:Destroy() end) end
 end
@@ -67,15 +67,16 @@ local State = {
     HaloEnabled = false,
     JumpBurstEnabled = false,
 
-    -- Auto Corner (NO Camera Rotation!) + Demon Cut + 1x Auto Set
+    -- Auto Corner (NO 360 Spin + Auto ShiftLock) + 1x Auto Set
     AutoCornerEnabled = false,
-    DemonCutNearNet = true,      -- Sharp near-net sideline cut when <= DemonCutDist from net!
-    DemonCutDist = 15,
-    CornerMode = "Auto Smart",   -- "Auto Smart" | "Demon Cut" | "Line Shot" | "Cross Cut" | "Enemy Left" | "Enemy Right"
+    AutoShiftLock = true,        -- Presses ShiftLock on spike takeoff and releases on landing
+    DemonCutNearNet = true,
+    DemonCutDist = 18,
+    CornerMode = "Auto Smart",
 
-    AutoSetEnabled = false,      -- 1x Single-Trigger Auto Set when ball flies in!
-    SetTriggerRange = 13,
-    SetKeyCode = Enum.KeyCode.Q, -- Used ONLY on PC (never on mobile touch!)
+    AutoSetEnabled = false,
+    SetTriggerRange = 16,
+    SetKeyCode = Enum.KeyCode.Q,
 
     AutoJumpEnabled = false,
     HitRange = 16,
@@ -159,6 +160,9 @@ env.__VBLHubCleanup = function()
     clearBallBoxes()
     clearPlayerEsp()
     restoreHiddenBallVisuals()
+    pcall(function()
+        UserSettings():GetService("UserGameSettings").RotationType = Enum.RotationType.MovementRelative
+    end)
     local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
     if hum then
         hum.AutoRotate = true
@@ -240,21 +244,23 @@ trackConn(workspace.ChildRemoved:Connect(function(child)
     end
 end))
 
--- Yielding score watcher so startup never stutters!
+-- Lightweight score watcher (ONLY checks shallow ReplicatedStorage & PlayerGui - zero workspace:GetDescendants lag!)
 table.insert(Threads, task.spawn(function()
-    for _, container in ipairs({ workspace, ReplicatedStorage }) do
-        local list = container:GetDescendants()
-        for idx, obj in ipairs(list) do
-            if idx % 350 == 0 then task.wait() end
-            if obj:IsA("IntValue") or obj:IsA("NumberValue") then
-                local ln = string.lower(obj.Name)
-                if string.find(ln, "score", 1, true) or string.find(ln, "point", 1, true) then
-                    trackConn(obj:GetPropertyChangedSignal("Value"):Connect(function()
-                        local pos = lastBallPosForScore or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and LocalPlayer.Character.HumanoidRootPart.Position) or State.FieldCenter
-                        triggerScoreFXOnce(pos)
-                    end))
-                end
+    local function hookScoreObj(obj)
+        if obj:IsA("IntValue") or obj:IsA("NumberValue") then
+            local ln = string.lower(obj.Name)
+            if string.find(ln, "score", 1, true) or string.find(ln, "point", 1, true) then
+                trackConn(obj:GetPropertyChangedSignal("Value"):Connect(function()
+                    local pos = lastBallPosForScore or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and LocalPlayer.Character.HumanoidRootPart.Position) or State.FieldCenter
+                    triggerScoreFXOnce(pos)
+                end))
             end
+        end
+    end
+    for _, child in ipairs(ReplicatedStorage:GetChildren()) do
+        hookScoreObj(child)
+        if child:IsA("Folder") or child:IsA("Configuration") then
+            for _, sub in ipairs(child:GetChildren()) do hookScoreObj(sub) end
         end
     end
 end))
@@ -273,27 +279,38 @@ local function getClosestCachedBall(originPos)
 end
 
 ---------------------------------------------------------------------
--- Mobile & PC Single-Shot Set Input Trigger
+-- Mobile & PC Action Button Helpers (1x Auto Set + Auto ShiftLock)
 ---------------------------------------------------------------------
 local cachedMobileSetBtn = nil
+local cachedShiftLockBtn = nil
 
-local function findMobileSetButton()
-    if cachedMobileSetBtn and cachedMobileSetBtn.Parent and cachedMobileSetBtn.Visible then
-        return cachedMobileSetBtn
-    end
+local function trimLower(str)
+    return string.lower((string.gsub(str or "", "^%s*(.-)%s*$", "%1")))
+end
+
+local function findPlayerGuiButton(matchKeywords, excludeKeywords)
     for _, gui in ipairs(PlayerGui:GetChildren()) do
-        if gui:IsA("ScreenGui") and gui.Name ~= "VBLHubV10" and gui.Enabled then
+        if gui:IsA("ScreenGui") and gui.Name ~= UI_NAME and gui.Enabled then
             for _, desc in ipairs(gui:GetDescendants()) do
                 if desc:IsA("GuiButton") and desc.Visible then
-                    local n = string.lower(desc.Name)
-                    if n == "set" or n == "setbutton" or string.find(n, "set_btn", 1, true) then
-                        cachedMobileSetBtn = desc
-                        return desc
-                    end
+                    local btnName = trimLower(desc.Name)
+                    local parentName = desc.Parent and trimLower(desc.Parent.Name) or ""
                     local lbl = desc:FindFirstChildWhichIsA("TextLabel", true)
-                    if lbl and string.lower(lbl.Text) == "set" then
-                        cachedMobileSetBtn = desc
-                        return desc
+                    local lblText = lbl and trimLower(lbl.Text) or ""
+
+                    local excluded = false
+                    for _, ex in ipairs(excludeKeywords) do
+                        if string.find(btnName, ex, 1, true) or string.find(parentName, ex, 1, true) or string.find(lblText, ex, 1, true) then
+                            excluded = true; break
+                        end
+                    end
+                    if not excluded then
+                        for _, kw in ipairs(matchKeywords) do
+                            if btnName == kw or parentName == kw or lblText == kw
+                                or string.find(btnName, kw, 1, true) or string.find(parentName, kw, 1, true) then
+                                return desc
+                            end
+                        end
                     end
                 end
             end
@@ -302,35 +319,72 @@ local function findMobileSetButton()
     return nil
 end
 
+local function fireGuiButton(btn)
+    if not btn then return false end
+    local fired = false
+    if type(firesignal) == "function" then
+        pcall(function() firesignal(btn.MouseButton1Down); fired = true end)
+        pcall(function() firesignal(btn.Activated); fired = true end)
+        pcall(function() firesignal(btn.MouseButton1Click); fired = true end)
+        pcall(function() firesignal(btn.TouchTap); fired = true end)
+        pcall(function() firesignal(btn.MouseButton1Up) end)
+    end
+    if not fired and VirtualInputManager then
+        local pos = btn.AbsolutePosition + (btn.AbsoluteSize * 0.5)
+        pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
+            task.delay(0.05, function()
+                VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
+            end)
+        end)
+        fired = true
+    end
+    return fired
+end
+
+local function findMobileSetButton()
+    if cachedMobileSetBtn and cachedMobileSetBtn.Parent and cachedMobileSetBtn.Visible then
+        return cachedMobileSetBtn
+    end
+    cachedMobileSetBtn = findPlayerGuiButton({ "set", "setbtn", "set_btn", "setbutton", "toss" }, { "setting", "reset", "preset", "asset" })
+    return cachedMobileSetBtn
+end
+
+local function findMobileShiftLockButton()
+    if cachedShiftLockBtn and cachedShiftLockBtn.Parent and cachedShiftLockBtn.Visible then
+        return cachedShiftLockBtn
+    end
+    cachedShiftLockBtn = findPlayerGuiButton({ "shiftlock", "shift_lock", "mouselock", "lock" }, { "unlock", "block", "clock" })
+    return cachedShiftLockBtn
+end
+
+local shiftLockToggledByScript = false
+local function setShiftLockActive(active)
+    if not State.AutoShiftLock then return end
+    if active == shiftLockToggledByScript then return end
+    shiftLockToggledByScript = active
+
+    local slBtn = findMobileShiftLockButton()
+    if slBtn then
+        fireGuiButton(slBtn)
+    end
+    pcall(function()
+        UserSettings():GetService("UserGameSettings").RotationType = active and Enum.RotationType.CameraRelative or Enum.RotationType.MovementRelative
+    end)
+end
+
 local function triggerSetActionOnce()
     local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
-
-    -- 1) Mobile on-screen Set button (NEVER sends keyboard events on touch devices so PC HUD never pops up!)
     local btn = findMobileSetButton()
     if btn then
-        local fired = false
-        if type(firesignal) == "function" then
-            pcall(function() firesignal(btn.Activated); fired = true end)
-            pcall(function() firesignal(btn.MouseButton1Click); fired = true end)
-            pcall(function() firesignal(btn.TouchTap); fired = true end)
-        end
-        if not fired and VirtualInputManager then
-            local pos = btn.AbsolutePosition + (btn.AbsoluteSize * 0.5)
-            pcall(function()
-                VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
-                task.delay(0.04, function()
-                    VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
-                end)
-            end)
-        end
+        fireGuiButton(btn)
         return
     end
-
-    -- 2) PC ONLY: Set keybind ('Q') - skipped on mobile so PC controls never turn on!
+    -- PC ONLY fallback (never runs on mobile so PC HUD never turns on!)
     if not isMobile and VirtualInputManager then
         pcall(function()
             VirtualInputManager:SendKeyEvent(true, State.SetKeyCode, false, game)
-            task.delay(0.045, function()
+            task.delay(0.05, function()
                 VirtualInputManager:SendKeyEvent(false, State.SetKeyCode, false, game)
             end)
         end)
@@ -684,7 +738,13 @@ local function attachHitboxToBall(ballPart)
     box.Color = Color3.fromRGB(0, 235, 185); box.Material = Enum.Material.SmoothPlastic
     box.CastShadow = false; box.Transparency = State.HitboxTransparency
     box.CanCollide = false; box.CanTouch = true; box.CanQuery = true
-    box.Anchored = false; box.Massless = true; box.Parent = parentTarget
+    box.Anchored = false; box.Massless = true
+    -- Weld directly to ballPart so C++ physics moves it at ZERO Lua RenderStepped cost!
+    local weld = Instance.new("WeldConstraint")
+    weld.Part0 = ballPart
+    weld.Part1 = box
+    weld.Parent = box
+    box.Parent = parentTarget
     TrackedBallBoxes[ballPart] = box
 end
 
@@ -711,14 +771,31 @@ local function findNearestCourtToPlayer()
     local bestNet, bestNetDist = nil, 160
     local bestFloor, bestFloorDist = nil, 180
 
-    for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("BasePart") and string.sub(obj.Name, 1, 3) ~= "VBL" then
+    -- Fast shallow scan (checks top-level + Map/Court/Arena folders without full workspace:GetDescendants lag!)
+    local candidates = {}
+    for _, child in ipairs(workspace:GetChildren()) do
+        if child:IsA("BasePart") then
+            table.insert(candidates, child)
+        elseif child:IsA("Folder") or child:IsA("Model") then
+            local cn = string.lower(child.Name)
+            if not Players:GetPlayerFromCharacter(child) and (string.find(cn, "court", 1, true) or string.find(cn, "map", 1, true)
+                or string.find(cn, "arena", 1, true) or string.find(cn, "field", 1, true) or string.find(cn, "net", 1, true)
+                or string.find(cn, "game", 1, true) or string.find(cn, "gym", 1, true)) then
+                for _, sub in ipairs(child:GetDescendants()) do
+                    if sub:IsA("BasePart") then table.insert(candidates, sub) end
+                end
+            end
+        end
+    end
+
+    for _, obj in ipairs(candidates) do
+        if string.sub(obj.Name, 1, 3) ~= "VBL" then
             local lower = string.lower(obj.Name)
             local dist = (obj.Position - myPos).Magnitude
             if dist < bestNetDist and (lower == "net" or string.find(lower, "net", 1, true)) and math.max(obj.Size.X, obj.Size.Z) >= 15 then
                 bestNetDist = dist; bestNet = obj
             elseif dist < bestFloorDist and (string.find(lower, "court", 1, true) or string.find(lower, "floor", 1, true) or string.find(lower, "field", 1, true))
-                and obj.Size.X >= 24 and obj.Size.Z >= 24 and obj.Size.X <= 220 and obj.Size.Z <= 260 then
+                and obj.Size.X >= 24 and obj.Size.Z >= 24 and obj.Size.X <= 260 and obj.Size.Z <= 280 then
                 bestFloorDist = dist; bestFloor = obj
             end
         end
@@ -969,8 +1046,45 @@ end
 ---------------------------------------------------------------------
 -- UI Builder (v10 Aurora Glass UI)
 ---------------------------------------------------------------------
-local ScreenGui = trackInst(Instance.new("ScreenGui"))
-ScreenGui.Name = "VBLHubV14"; ScreenGui.ResetOnSpawn = false
+    -- Shortest-arc yaw rotation + forward clamp (±68° toward enemy net) -> 360° spin is IMPOSSIBLE!
+    local function getEnemyForwardDir(originPos)
+        if State.CourtLocked then
+            local c = State.FieldCenter
+            if State.SplitAxis == "Z" then
+                return Vector3.new(0, 0, (originPos.Z >= c.Z) and -1 or 1)
+            else
+                return Vector3.new((originPos.X >= c.X) and -1 or 1, 0, 0)
+            end
+        end
+        local cam = workspace.CurrentCamera
+        local fwd = cam and Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z) or Vector3.new(0, 0, -1)
+        return (fwd.Magnitude > 0.05) and fwd.Unit or Vector3.new(0, 0, -1)
+    end
+
+    local function clampForwardDir(dir, fwdDir)
+        local fYaw = math.atan2(-fwdDir.X, -fwdDir.Z)
+        local tYaw = math.atan2(-dir.X, -dir.Z)
+        local delta = (tYaw - fYaw + math.pi) % (2 * math.pi) - math.pi
+        local maxAngle = math.rad(68)
+        local clamped = math.clamp(delta, -maxAngle, maxAngle)
+        local finalYaw = fYaw + clamped
+        return Vector3.new(-math.sin(finalYaw), 0, -math.cos(finalYaw)).Unit
+    end
+
+    local function turnRootShortestYaw(root, targetDir, alpha)
+        local curLook = root.CFrame.LookVector
+        local curYaw = math.atan2(-curLook.X, -curLook.Z)
+        local tgtYaw = math.atan2(-targetDir.X, -targetDir.Z)
+        local diff = (tgtYaw - curYaw + math.pi) % (2 * math.pi) - math.pi
+        -- Never rotate wildly if already aligned within 1.5 degrees
+        if math.abs(diff) < 0.025 then return end
+        local newYaw = curYaw + diff * math.clamp(alpha, 0.1, 1)
+        local p = root.Position
+        root.CFrame = CFrame.new(p) * CFrame.Angles(0, newYaw, 0)
+    end
+
+    local ScreenGui = trackInst(Instance.new("ScreenGui"))
+ScreenGui.Name = "VBLHubV15"; ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; ScreenGui.Parent = guiParent
 
 local AdornFolder = Instance.new("Folder"); AdornFolder.Name = "VBLAdornments"; AdornFolder.Parent = ScreenGui
@@ -1086,7 +1200,7 @@ Title.TextSize = 16; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZInd
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.fromOffset(310, 14); SubTitle.Position = UDim2.fromOffset(58, 30)
 SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamSemibold
-SubTitle.Text = "ULTRA-FPS  •  LEGIT CORNERS  •  1x AUTO SET v14"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
+SubTitle.Text = "ZERO-LAG  •  SHIFTLOCK CORNERS  •  1x AUTO SET v15"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
 SubTitle.TextSize = 10; SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.ZIndex = 3; SubTitle.Parent = TopBar
 
 local StatusPill = Instance.new("Frame")
@@ -1153,13 +1267,13 @@ table.insert(Threads, task.spawn(function()
     local sText = Instance.new("TextLabel")
     sText.Size = UDim2.new(1, 0, 0, 34); sText.Position = UDim2.fromOffset(0, 15)
     sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
-    sText.Text = "VBL HUB v14"; sText.TextColor3 = Color3.fromRGB(242, 250, 255)
+    sText.Text = "VBL HUB v15"; sText.TextColor3 = Color3.fromRGB(242, 250, 255)
     sText.TextSize = 25; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
 
     local sSub = Instance.new("TextLabel")
     sSub.Size = UDim2.new(1, 0, 0, 18); sSub.Position = UDim2.fromOffset(0, 50)
     sSub.BackgroundTransparency = 1; sSub.Font = Enum.Font.GothamBold
-    sSub.Text = "ULTRA-FPS  •  LEGIT CORNERS  •  FFLAGS"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
+    sSub.Text = "SHIFTLOCK CORNERS  •  ZERO LAG"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
     sSub.TextSize = 11; sSub.TextTransparency = 1; sSub.ZIndex = 21; sSub.Parent = splash
 
     TweenService:Create(splash, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.04 }):Play()
@@ -1556,19 +1670,48 @@ SearchBox:GetPropertyChangedSignal("Text"):Connect(refreshCatalogVisibility)
 local AutoPage = createTab("Auto & Cut", "◎")
 local AutoLayout = Instance.new("UIListLayout"); AutoLayout.Padding = UDim.new(0, 7); AutoLayout.Parent = AutoPage
 
-local setAutoCornerUI = addToggleRow(AutoPage, "Auto Corner (No Camera Turn! Key: G)", State.AutoCornerEnabled, function(v)
+local setAutoCornerUI = addToggleRow(AutoPage, "Auto Corner (ShiftLock + Anti-360! Key: G)", State.AutoCornerEnabled, function(v)
     State.AutoCornerEnabled = v
-    if v then findNearestCourtToPlayer() end
+    if v then findNearestCourtToPlayer() else setShiftLockActive(false) end
+end)
+
+addToggleRow(AutoPage, "Auto ShiftLock on Spike", State.AutoShiftLock, function(v)
+    State.AutoShiftLock = v
+    if not v then setShiftLockActive(false) end
 end)
 
 addToggleRow(AutoPage, "Auto Demon Cut When Near Net", State.DemonCutNearNet, function(v)
     State.DemonCutNearNet = v
 end)
 
-local setAutoSetUI = addToggleRow(AutoPage, "Auto Set (1x Mobile-Safe! Key: F)", State.AutoSetEnabled, function(v)
+local setAutoSetUI = addToggleRow(AutoPage, "Auto Set (1x Mobile + PC! Key: F)", State.AutoSetEnabled, function(v)
     State.AutoSetEnabled = v
     SetLatch.HasSetThisFlight = false
 end)
+
+do
+    local testBtn = Instance.new("TextButton")
+    testBtn.Size = UDim2.new(1, -6, 0, 32)
+    testBtn.BackgroundColor3 = Color3.fromRGB(24, 34, 54)
+    testBtn.Font = Enum.Font.GothamBold
+    testBtn.Text = "Test / Check Mobile Set & ShiftLock Buttons"
+    testBtn.TextColor3 = Color3.fromRGB(0, 235, 190)
+    testBtn.TextSize = 11
+    testBtn.Parent = AutoPage
+    addCorner(testBtn, 8)
+    addStroke(testBtn, Color3.fromRGB(45, 70, 105), 1, 0.4)
+
+    testBtn.MouseButton1Click:Connect(function()
+        cachedMobileSetBtn = nil
+        cachedShiftLockBtn = nil
+        local sBtn = findMobileSetButton()
+        local slBtn = findMobileShiftLockButton()
+        testBtn.Text = string.format("Set: %s  |  ShiftLock: %s", sBtn and sBtn.Name or "PC Q", slBtn and slBtn.Name or "Default")
+        task.delay(2.5, function()
+            if testBtn and testBtn.Parent then testBtn.Text = "Test / Check Mobile Set & ShiftLock Buttons" end
+        end)
+    end)
+end
 
 addToggleRow(AutoPage, "Auto Jump (Spike Timing)", State.AutoJumpEnabled, function(v) State.AutoJumpEnabled = v end)
 addToggleRow(AutoPage, "Legit Humanized Corners (Anti-Robot)", State.HumanizeAim, function(v) State.HumanizeAim = v end)
@@ -1773,30 +1916,21 @@ addToggleRow(MovePage, "Show Mobile Quick Buttons (CRN/SET)", State.QuickButtons
 end)
 
 ---------------------------------------------------------------------
--- Ultra-Light RenderStepped Loop (Zero-GC, Throttled Solver, Early Exit)
+-- Ultra-Light RenderStepped Loop (Zero-GC, Welded Hitbox, Zero-360° Yaw)
 ---------------------------------------------------------------------
 local lastJumpTime = 0
 local lastHudClock = 0
 local lastTargetClock = 0
 local lastSetTargetPos = nil
 local lockedCornerTarget = nil
+local lockedCornerDir = nil
 local lockedCornerIsDemon = false
 local wasAirborne = false
 
 trackConn(RunService.RenderStepped:Connect(function()
-    if State.HitboxEnabled then
-        for ballPart, box in pairs(TrackedBallBoxes) do
-            if ballPart and ballPart.Parent and box and box.Parent then
-                box.CFrame = ballPart.CFrame
-            else
-                if box and box.Parent then box:Destroy() end
-                TrackedBallBoxes[ballPart] = nil
-            end
-        end
-    end
-
     -- Early exit if all active gameplay modules are OFF and menu is hidden
     if not (State.AutoCornerEnabled or State.AutoSetEnabled or State.AutoJumpEnabled or State.LandingRingEnabled or State.CustomSpeedEnabled or State.CustomJumpEnabled or MainFrame.Visible) then
+        if shiftLockToggledByScript then setShiftLockActive(false) end
         return
     end
 
@@ -1815,7 +1949,7 @@ trackConn(RunService.RenderStepped:Connect(function()
     local now = os.clock()
 
     if closestBall then
-        if MainFrame.Visible and (now - lastHudClock) >= 0.2 then
+        if MainFrame.Visible and (now - lastHudClock) >= 0.25 then
             lastHudClock = now
             StatusTxt.Text = string.format("● %d st/s", math.floor(closestBall.AssemblyLinearVelocity.Magnitude))
         end
@@ -1845,10 +1979,7 @@ trackConn(RunService.RenderStepped:Connect(function()
         end
 
         if State.AutoSetEnabled and not SetLatch.HasSetThisFlight and closestBallDist <= State.SetTriggerRange then
-            local vel = closestBall.AssemblyLinearVelocity
-            local toPlayer = (root.Position - closestBall.Position)
-            local approaching = (vel.Magnitude < 2) or (toPlayer:Dot(vel) > -4) or (vel.Y < 1)
-            if approaching and (now - SetLatch.LastSetClock) > 0.45 then
+            if (now - SetLatch.LastSetClock) > 0.5 then
                 SetLatch.HasSetThisFlight = true
                 SetLatch.LastSetClock = now
                 triggerSetActionOnce()
@@ -1862,31 +1993,32 @@ trackConn(RunService.RenderStepped:Connect(function()
         end
     end
 
-    -- Auto Corner + Demon Cut Near Net (Throttled Target Solver + Mid-Air Lock + NO Camera Rotation!)
+    -- Auto Corner + Auto ShiftLock + Demon Cut (Shortest-Arc Yaw + ±68° Clamp -> ZERO 360° Spin!)
     local humState = hum:GetState()
     local isAirborne = (humState == Enum.HumanoidStateType.Jumping or humState == Enum.HumanoidStateType.Freefall)
     local inSpikeWindow = isAirborne and (closestBall ~= nil) and (closestBallDist <= State.HitRange)
     local alignedThisFrame = false
 
     if State.AutoCornerEnabled then
-        if isAirborne and not wasAirborne then
-            lockedCornerTarget, lockedCornerIsDemon = computeEnemyTarget(root.Position)
-            lastTargetClock = now
-        elseif (not isAirborne and (now - lastTargetClock) >= 0.12) or not lockedCornerTarget then
-            lockedCornerTarget, lockedCornerIsDemon = computeEnemyTarget(root.Position)
+        -- Lock target & clamped forward direction STRICTLY ONCE on jump takeoff!
+        if (isAirborne and not wasAirborne) or (not isAirborne and (now - lastTargetClock) >= 0.2) or not lockedCornerDir then
+            local tPos, isDemon = computeEnemyTarget(root.Position)
+            local flat = Vector3.new(tPos.X - root.Position.X, 0, tPos.Z - root.Position.Z)
+            local rawDir = (flat.Magnitude > 0.1) and flat.Unit or getEnemyForwardDir(root.Position)
+            lockedCornerTarget = tPos
+            lockedCornerDir = clampForwardDir(rawDir, getEnemyForwardDir(root.Position))
+            lockedCornerIsDemon = isDemon
             lastTargetClock = now
         end
         wasAirborne = isAirborne
 
-        local targetPos, isDemonCut = lockedCornerTarget, lockedCornerIsDemon
-        local flat = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
-        local dir = (flat.Magnitude > 0.1) and flat.Unit or Vector3.new(0, 0, -1)
+        local targetPos, dir, isDemonCut = lockedCornerTarget, lockedCornerDir, lockedCornerIsDemon
 
         if State.AimLineEnabled then
             local spotColor = isDemonCut and Color3.fromRGB(225, 75, 255) or (inSpikeWindow and Color3.fromRGB(255, 215, 55) or Color3.fromRGB(0, 240, 190))
             AimLineAdorn.Visible = true
             AimLineAdorn.Color3 = spotColor
-            AimLineAdorn.Length = math.min(flat.Magnitude, 24)
+            AimLineAdorn.Length = 22
             AimLineAdorn.CFrame = CFrame.lookAt(root.Position + Vector3.new(0, 0.4, 0), root.Position + Vector3.new(0, 0.4, 0) + dir)
 
             local floorY = (State.FloorY ~= 0) and State.FloorY or (root.Position.Y - 3)
@@ -1899,15 +2031,18 @@ trackConn(RunService.RenderStepped:Connect(function()
         end
 
         if inSpikeWindow then
+            setShiftLockActive(true)
             hum.AutoRotate = false
             local alpha = State.HumanizeAim and (State.LegitSmoothness / 100) or (State.SmoothAimGuard and 0.45 or 1)
-            local targetRootCF = CFrame.lookAt(root.Position, root.Position + dir)
-            root.CFrame = (alpha < 1) and root.CFrame:Lerp(targetRootCF, alpha) or targetRootCF
+            turnRootShortestYaw(root, dir, alpha)
             alignedThisFrame = true
+        else
+            setShiftLockActive(false)
         end
     elseif State.AutoSetEnabled then
+        setShiftLockActive(false)
         if TargetSpotAdorn.Visible then TargetSpotAdorn.Visible = false end
-        if (now - lastTargetClock) >= 0.12 or not lastSetTargetPos then
+        if (now - lastTargetClock) >= 0.2 or not lastSetTargetPos then
             lastSetTargetPos = findNearestTeammatePos(root.Position) or State.FieldCenter
             lastTargetClock = now
         end
@@ -1927,11 +2062,11 @@ trackConn(RunService.RenderStepped:Connect(function()
         if closestBall and closestBallDist <= State.SetTriggerRange then
             hum.AutoRotate = false
             local alpha = State.SmoothAimGuard and 0.42 or 1
-            local targetRootCF = CFrame.lookAt(root.Position, root.Position + dir)
-            root.CFrame = (alpha < 1) and root.CFrame:Lerp(targetRootCF, alpha) or targetRootCF
+            turnRootShortestYaw(root, dir, alpha)
             alignedThisFrame = true
         end
     else
+        setShiftLockActive(false)
         if AimLineAdorn.Visible then AimLineAdorn.Visible = false end
         if TargetSpotAdorn.Visible then TargetSpotAdorn.Visible = false end
     end
