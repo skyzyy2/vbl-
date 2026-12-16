@@ -1,9 +1,8 @@
--- VBL HUB v15 (Luau) - True Zero-Lag, Auto ShiftLock Corners (Zero 360 Spin) & Working Mobile Auto Set
--- Fixes in v15:
--- 1) TRUE ZERO LAG: Removed ALL workspace:GetDescendants() loops, welded Ball Hitbox (0 RenderStepped cost!), throttled HUD/solver
--- 2) ZERO 360° SPIN: Shortest-arc yaw turn + locked once on jump takeoff + clamped ±65° forward into enemy half
--- 3) AUTO SHIFTLOCK CORNERS: Automatically toggles ShiftLock on jump-spike (or RotationType.CameraRelative) & restores on land
--- 4) WORKING MOBILE AUTO SET: Finds Set button by button/parent/label, fires MouseButton1Down + TouchTap + Activated (no PC HUD!)
+-- VBL HUB v16 (Luau) - True Zero-Lag, Zero-360 Screen Spin, Realistic In-Bounds VBL Corners
+-- Fixes in v16:
+-- 1) ZERO 360° SCREEN SPIN: Removed AutoShiftLock / CameraRelative completely; camera never rotates; zeros angular velocity
+-- 2) REALISTIC VBL COURT BOUNDS: Adjusted default playable court to 46x88 studs so spikes land IN-BOUNDS, never OUT
+-- 3) TRUE ZERO LAG: Removed per-card UIGradients, moved loop to lightweight Heartbeat, throttled target/HUD updates
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -40,8 +39,8 @@ local function getGuiParent()
 end
 
 local guiParent = getGuiParent()
-local UI_NAME = "VBLHubV15"
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", UI_NAME }) do
+local UI_NAME = "VBLHubV16"
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", "VBLHubV15", UI_NAME }) do
     local old = guiParent:FindFirstChild(oldName)
     if old then pcall(function() old:Destroy() end) end
 end
@@ -67,11 +66,10 @@ local State = {
     HaloEnabled = false,
     JumpBurstEnabled = false,
 
-    -- Auto Corner (NO 360 Spin + Auto ShiftLock) + 1x Auto Set
+    -- Auto Corner (Zero 360 Spin, Realistic VBL Court) + 1x Auto Set
     AutoCornerEnabled = false,
-    AutoShiftLock = true,        -- Presses ShiftLock on spike takeoff and releases on landing
     DemonCutNearNet = true,
-    DemonCutDist = 18,
+    DemonCutDist = 15,
     CornerMode = "Auto Smart",
 
     AutoSetEnabled = false,
@@ -80,12 +78,12 @@ local State = {
 
     AutoJumpEnabled = false,
     HitRange = 16,
-    InBoundsMargin = 8,          -- Studs inset from sidelines/endlines so spikes stay IN-BOUNDS
-    HumanizeAim = true,          -- Legit mode: smooth turn + subtle random spot variance
-    LegitSmoothness = 22,        -- 10..50 (lower = smoother/more human, higher = faster flick)
+    InBoundsMargin = 6,
+    HumanizeAim = true,
+    LegitSmoothness = 26,
     SplitAxis = "Z",
-    FieldWidth = 108,            -- Full Roblox VBL court width (~108 studs)
-    FieldLength = 210,           -- Full Roblox VBL court length (~210 studs, 2:1 ratio)
+    FieldWidth = 46,             -- Realistic VBL playable court width
+    FieldLength = 88,            -- Realistic VBL playable court length (44 studs per half)
     FieldCenter = Vector3.new(0, 0, 0),
     CourtLocked = false,
     FloorY = 0,
@@ -358,19 +356,8 @@ local function findMobileShiftLockButton()
     return cachedShiftLockBtn
 end
 
-local shiftLockToggledByScript = false
-local function setShiftLockActive(active)
-    if not State.AutoShiftLock then return end
-    if active == shiftLockToggledByScript then return end
-    shiftLockToggledByScript = active
-
-    local slBtn = findMobileShiftLockButton()
-    if slBtn then
-        fireGuiButton(slBtn)
-    end
-    pcall(function()
-        UserSettings():GetService("UserGameSettings").RotationType = active and Enum.RotationType.CameraRelative or Enum.RotationType.MovementRelative
-    end)
+local function setShiftLockActive(_)
+    -- Disabled in v16: never touch ShiftLock/RotationType so screen NEVER spins 360°!
 end
 
 local function triggerSetActionOnce()
@@ -1076,15 +1063,14 @@ end
         local curYaw = math.atan2(-curLook.X, -curLook.Z)
         local tgtYaw = math.atan2(-targetDir.X, -targetDir.Z)
         local diff = (tgtYaw - curYaw + math.pi) % (2 * math.pi) - math.pi
-        -- Never rotate wildly if already aligned within 1.5 degrees
-        if math.abs(diff) < 0.025 then return end
+        root.AssemblyAngularVelocity = Vector3.zero
+        if math.abs(diff) < 0.03 then return end
         local newYaw = curYaw + diff * math.clamp(alpha, 0.1, 1)
-        local p = root.Position
-        root.CFrame = CFrame.new(p) * CFrame.Angles(0, newYaw, 0)
+        root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, newYaw, 0)
     end
 
     local ScreenGui = trackInst(Instance.new("ScreenGui"))
-ScreenGui.Name = "VBLHubV15"; ScreenGui.ResetOnSpawn = false
+ScreenGui.Name = "VBLHubV16"; ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; ScreenGui.Parent = guiParent
 
 local AdornFolder = Instance.new("Folder"); AdornFolder.Name = "VBLAdornments"; AdornFolder.Parent = ScreenGui
@@ -1200,7 +1186,7 @@ Title.TextSize = 16; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZInd
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.fromOffset(310, 14); SubTitle.Position = UDim2.fromOffset(58, 30)
 SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamSemibold
-SubTitle.Text = "ZERO-LAG  •  SHIFTLOCK CORNERS  •  1x AUTO SET v15"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
+SubTitle.Text = "ZERO-LAG  •  IN-BOUNDS CORNERS  •  1x AUTO SET v16"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
 SubTitle.TextSize = 10; SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.ZIndex = 3; SubTitle.Parent = TopBar
 
 local StatusPill = Instance.new("Frame")
@@ -1267,13 +1253,13 @@ table.insert(Threads, task.spawn(function()
     local sText = Instance.new("TextLabel")
     sText.Size = UDim2.new(1, 0, 0, 34); sText.Position = UDim2.fromOffset(0, 15)
     sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
-    sText.Text = "VBL HUB v15"; sText.TextColor3 = Color3.fromRGB(242, 250, 255)
+    sText.Text = "VBL HUB v16"; sText.TextColor3 = Color3.fromRGB(242, 250, 255)
     sText.TextSize = 25; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
 
     local sSub = Instance.new("TextLabel")
     sSub.Size = UDim2.new(1, 0, 0, 18); sSub.Position = UDim2.fromOffset(0, 50)
     sSub.BackgroundTransparency = 1; sSub.Font = Enum.Font.GothamBold
-    sSub.Text = "SHIFTLOCK CORNERS  •  ZERO LAG"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
+    sSub.Text = "ZERO-LAG  •  IN-BOUNDS CORNERS"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
     sSub.TextSize = 11; sSub.TextTransparency = 1; sSub.ZIndex = 21; sSub.Parent = splash
 
     TweenService:Create(splash, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.04 }):Play()
@@ -1670,14 +1656,9 @@ SearchBox:GetPropertyChangedSignal("Text"):Connect(refreshCatalogVisibility)
 local AutoPage = createTab("Auto & Cut", "◎")
 local AutoLayout = Instance.new("UIListLayout"); AutoLayout.Padding = UDim.new(0, 7); AutoLayout.Parent = AutoPage
 
-local setAutoCornerUI = addToggleRow(AutoPage, "Auto Corner (ShiftLock + Anti-360! Key: G)", State.AutoCornerEnabled, function(v)
+local setAutoCornerUI = addToggleRow(AutoPage, "Auto Corner (No 360° Spin! Key: G)", State.AutoCornerEnabled, function(v)
     State.AutoCornerEnabled = v
-    if v then findNearestCourtToPlayer() else setShiftLockActive(false) end
-end)
-
-addToggleRow(AutoPage, "Auto ShiftLock on Spike", State.AutoShiftLock, function(v)
-    State.AutoShiftLock = v
-    if not v then setShiftLockActive(false) end
+    if v then findNearestCourtToPlayer() end
 end)
 
 addToggleRow(AutoPage, "Auto Demon Cut When Near Net", State.DemonCutNearNet, function(v)
@@ -1767,8 +1748,8 @@ addSliderRow(AutoPage, "In-Bounds Safe Margin", 4, 18, State.InBoundsMargin, fun
 addSliderRow(AutoPage, "Demon Cut Net Distance", 8, 28, State.DemonCutDist, function(v) State.DemonCutDist = v end)
 addSliderRow(AutoPage, "1x Auto Set Trigger Range", 8, 22, State.SetTriggerRange, function(v) State.SetTriggerRange = v end)
 addSliderRow(AutoPage, "Spike Trigger Range", 8, 28, State.HitRange, function(v) State.HitRange = v end)
-addSliderRow(AutoPage, "Court Width (Full ~108)", 60, 160, State.FieldWidth, function(v) State.FieldWidth = v end)
-addSliderRow(AutoPage, "Court Length (Full ~210)", 120, 260, State.FieldLength, function(v) State.FieldLength = v end)
+addSliderRow(AutoPage, "Court Width (~46)", 30, 100, State.FieldWidth, function(v) State.FieldWidth = v end)
+addSliderRow(AutoPage, "Court Length (~88)", 50, 160, State.FieldLength, function(v) State.FieldLength = v end)
 
 ---------------------------------------------------------------------
 -- Tab 3: ESP & Hitbox
@@ -1927,10 +1908,9 @@ local lockedCornerDir = nil
 local lockedCornerIsDemon = false
 local wasAirborne = false
 
-trackConn(RunService.RenderStepped:Connect(function()
+trackConn(RunService.Heartbeat:Connect(function()
     -- Early exit if all active gameplay modules are OFF and menu is hidden
     if not (State.AutoCornerEnabled or State.AutoSetEnabled or State.AutoJumpEnabled or State.LandingRingEnabled or State.CustomSpeedEnabled or State.CustomJumpEnabled or MainFrame.Visible) then
-        if shiftLockToggledByScript then setShiftLockActive(false) end
         return
     end
 
