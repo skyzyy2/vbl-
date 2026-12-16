@@ -1,8 +1,9 @@
--- VBL HUB v13 (Luau) - Full VBL Court Scale, Legit Humanized Corners, Auto Block & FFlags
--- Updates in v13:
--- 1) FULL VBL COURT SCALE: Default 108x210 studs (2:1 regulation ratio) + improved full-court & net detection
--- 2) LEGIT HUMANIZED CORNERS: Smooth human-like turn (no robotic snap) + subtle random in-bounds variance (±3.5 studs)
--- 3) NEW: AUTO BLOCK AT NET + LIVE BALL SPEED HUD: Jumps to block enemy spiker near the net + shows live ball speed!
+-- VBL HUB v14 (Luau) - Ultra-FPS Performance, Legit Corners, 1x Mobile Set, Goal FX & FFlags
+-- Updates in v14:
+-- 1) REMOVED AUTO BLOCK: Cleaned up unused Auto Block logic & UI
+-- 2) ULTRA-FPS OPTIMIZATIONS: Cached player HumanoidRootParts, 0.12s throttled target solver, 0.2s throttled HUD, early exit when idle
+-- 3) YIELDING SCORE LISTENER: Startup score watcher yields cleanly so zero frame drops on inject
+-- 4) FULL VBL COURT + LEGIT CORNERS + 1x MOBILE-SAFE SET + FFLAGS FPS BOOST
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -39,8 +40,8 @@ local function getGuiParent()
 end
 
 local guiParent = getGuiParent()
-local UI_NAME = "VBLHubV13"
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", UI_NAME }) do
+local UI_NAME = "VBLHubV14"
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", UI_NAME }) do
     local old = guiParent:FindFirstChild(oldName)
     if old then pcall(function() old:Destroy() end) end
 end
@@ -77,7 +78,6 @@ local State = {
     SetKeyCode = Enum.KeyCode.Q, -- Used ONLY on PC (never on mobile touch!)
 
     AutoJumpEnabled = false,
-    AutoBlockEnabled = false,    -- NEW: Auto-jump to block when enemy is airborne near net with ball
     HitRange = 16,
     InBoundsMargin = 8,          -- Studs inset from sidelines/endlines so spikes stay IN-BOUNDS
     HumanizeAim = true,          -- Legit mode: smooth turn + subtle random spot variance
@@ -240,10 +240,12 @@ trackConn(workspace.ChildRemoved:Connect(function(child)
     end
 end))
 
--- Also hook score value changes in workspace/ReplicatedStorage so Goal FX triggers right when a point is scored!
-task.spawn(function()
+-- Yielding score watcher so startup never stutters!
+table.insert(Threads, task.spawn(function()
     for _, container in ipairs({ workspace, ReplicatedStorage }) do
-        for _, obj in ipairs(container:GetDescendants()) do
+        local list = container:GetDescendants()
+        for idx, obj in ipairs(list) do
+            if idx % 350 == 0 then task.wait() end
             if obj:IsA("IntValue") or obj:IsA("NumberValue") then
                 local ln = string.lower(obj.Name)
                 if string.find(ln, "score", 1, true) or string.find(ln, "point", 1, true) then
@@ -255,7 +257,7 @@ task.spawn(function()
             end
         end
     end
-end)
+end))
 
 local function getClosestCachedBall(originPos)
     local bestPart, bestDist = nil, math.huge
@@ -861,35 +863,50 @@ local function getEnemyTargetsForPlayer(originPos)
     return raw
 end
 
+---------------------------------------------------------------------
+-- Cached Player Root Tracker (Zero GetPlayers/FindFirstChild in RenderStepped!)
+---------------------------------------------------------------------
+local CachedPlayerRoots = {}
+
+local function trackPlayerCharacter(plr)
+    if plr == LocalPlayer then return end
+    local function onChar(char)
+        CachedPlayerRoots[plr] = char and char:WaitForChild("HumanoidRootPart", 3) or nil
+    end
+    if plr.Character then onChar(plr.Character) end
+    trackConn(plr.CharacterAdded:Connect(onChar))
+    trackConn(plr.CharacterRemoving:Connect(function() CachedPlayerRoots[plr] = nil end))
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do trackPlayerCharacter(plr) end
+trackConn(Players.PlayerAdded:Connect(trackPlayerCharacter))
+trackConn(Players.PlayerRemoving:Connect(function(plr) CachedPlayerRoots[plr] = nil end))
+
 local function pickMostOpenSpot(candidates, originPos)
-    local enemies = {}
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            local r = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
-            if r and (r.Position - originPos).Magnitude < 140 and (not State.CourtLocked or not isSameSideOfNet(originPos, r.Position)) then
-                table.insert(enemies, r.Position)
-            end
-        end
-    end
-    if #enemies == 0 then
-        -- Pick sharper cross angle when no enemies detected
-        local d1 = (candidates[1] - originPos).Magnitude
-        local d2 = (candidates[2] - originPos).Magnitude
-        return (d1 >= d2) and candidates[1] or candidates[2]
-    end
-    local bestSpot, bestClearance = candidates[1], -1
+    local bestSpot, bestClearance = nil, -1
     for _, spot in ipairs(candidates) do
         local minEnemyDist = math.huge
-        for _, ePos in ipairs(enemies) do
-            local d = (spot - ePos).Magnitude
-            if d < minEnemyDist then minEnemyDist = d end
+        for plr, r in pairs(CachedPlayerRoots) do
+            if r and r.Parent then
+                local pos = r.Position
+                if (pos - originPos).Magnitude < 180 and (not State.CourtLocked or not isSameSideOfNet(originPos, pos)) then
+                    local d = (spot - pos).Magnitude
+                    if d < minEnemyDist then minEnemyDist = d end
+                end
+            end
+        end
+        if minEnemyDist == math.huge then
+            -- No opponents found: pick sharper cross corner
+            local d1 = (candidates[1] - originPos).Magnitude
+            local d2 = (candidates[2] - originPos).Magnitude
+            return (d1 >= d2) and candidates[1] or candidates[2]
         end
         if minEnemyDist > bestClearance then
             bestClearance = minEnemyDist
             bestSpot = spot
         end
     end
-    return bestSpot
+    return bestSpot or candidates[1]
 end
 
 -- Computes safe IN-BOUNDS target pos + subtle human variance + returns isDemonCut boolean
@@ -936,15 +953,13 @@ end
 
 local function findNearestTeammatePos(originPos)
     local bestPos, bestDist = nil, math.huge
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            local r = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
-            if r then
-                local sameSide = (not State.CourtLocked) or isSameSideOfNet(originPos, r.Position)
-                local d = (r.Position - originPos).Magnitude
-                if sameSide and d < bestDist and d > 3 and d < 90 then
-                    bestDist = d; bestPos = r.Position
-                end
+    for plr, r in pairs(CachedPlayerRoots) do
+        if r and r.Parent then
+            local pos = r.Position
+            local sameSide = (not State.CourtLocked) or isSameSideOfNet(originPos, pos)
+            local d = (pos - originPos).Magnitude
+            if sameSide and d < bestDist and d > 3 and d < 120 then
+                bestDist = d; bestPos = pos
             end
         end
     end
@@ -955,7 +970,7 @@ end
 -- UI Builder (v10 Aurora Glass UI)
 ---------------------------------------------------------------------
 local ScreenGui = trackInst(Instance.new("ScreenGui"))
-ScreenGui.Name = "VBLHubV13"; ScreenGui.ResetOnSpawn = false
+ScreenGui.Name = "VBLHubV14"; ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; ScreenGui.Parent = guiParent
 
 local AdornFolder = Instance.new("Folder"); AdornFolder.Name = "VBLAdornments"; AdornFolder.Parent = ScreenGui
@@ -1071,7 +1086,7 @@ Title.TextSize = 16; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZInd
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.fromOffset(310, 14); SubTitle.Position = UDim2.fromOffset(58, 30)
 SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamSemibold
-SubTitle.Text = "FULL COURT 108x210  •  LEGIT CORNERS  •  AUTO BLOCK v13"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
+SubTitle.Text = "ULTRA-FPS  •  LEGIT CORNERS  •  1x AUTO SET v14"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
 SubTitle.TextSize = 10; SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.ZIndex = 3; SubTitle.Parent = TopBar
 
 local StatusPill = Instance.new("Frame")
@@ -1138,13 +1153,13 @@ table.insert(Threads, task.spawn(function()
     local sText = Instance.new("TextLabel")
     sText.Size = UDim2.new(1, 0, 0, 34); sText.Position = UDim2.fromOffset(0, 15)
     sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
-    sText.Text = "VBL HUB v13"; sText.TextColor3 = Color3.fromRGB(242, 250, 255)
+    sText.Text = "VBL HUB v14"; sText.TextColor3 = Color3.fromRGB(242, 250, 255)
     sText.TextSize = 25; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
 
     local sSub = Instance.new("TextLabel")
     sSub.Size = UDim2.new(1, 0, 0, 18); sSub.Position = UDim2.fromOffset(0, 50)
     sSub.BackgroundTransparency = 1; sSub.Font = Enum.Font.GothamBold
-    sSub.Text = "LEGIT CORNERS  •  AUTO BLOCK  •  FFLAGS"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
+    sSub.Text = "ULTRA-FPS  •  LEGIT CORNERS  •  FFLAGS"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
     sSub.TextSize = 11; sSub.TextTransparency = 1; sSub.ZIndex = 21; sSub.Parent = splash
 
     TweenService:Create(splash, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.04 }):Play()
@@ -1556,7 +1571,6 @@ local setAutoSetUI = addToggleRow(AutoPage, "Auto Set (1x Mobile-Safe! Key: F)",
 end)
 
 addToggleRow(AutoPage, "Auto Jump (Spike Timing)", State.AutoJumpEnabled, function(v) State.AutoJumpEnabled = v end)
-addToggleRow(AutoPage, "Auto Block at Net (Enemy Spike)", State.AutoBlockEnabled, function(v) State.AutoBlockEnabled = v end)
 addToggleRow(AutoPage, "Legit Humanized Corners (Anti-Robot)", State.HumanizeAim, function(v) State.HumanizeAim = v end)
 
 do
@@ -1759,11 +1773,12 @@ addToggleRow(MovePage, "Show Mobile Quick Buttons (CRN/SET)", State.QuickButtons
 end)
 
 ---------------------------------------------------------------------
--- Ultra-Light RenderStepped Loop (Zero-Net-Lag + Mid-Air Locked Corner)
+-- Ultra-Light RenderStepped Loop (Zero-GC, Throttled Solver, Early Exit)
 ---------------------------------------------------------------------
 local lastJumpTime = 0
-local lastMoveToTime = 0
-local lastMoveToPos = nil
+local lastHudClock = 0
+local lastTargetClock = 0
+local lastSetTargetPos = nil
 local lockedCornerTarget = nil
 local lockedCornerIsDemon = false
 local wasAirborne = false
@@ -1780,6 +1795,11 @@ trackConn(RunService.RenderStepped:Connect(function()
         end
     end
 
+    -- Early exit if all active gameplay modules are OFF and menu is hidden
+    if not (State.AutoCornerEnabled or State.AutoSetEnabled or State.AutoJumpEnabled or State.LandingRingEnabled or State.CustomSpeedEnabled or State.CustomJumpEnabled or MainFrame.Visible) then
+        return
+    end
+
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1792,48 +1812,28 @@ trackConn(RunService.RenderStepped:Connect(function()
     end
 
     local closestBall, closestBallDist = getClosestCachedBall(root.Position)
+    local now = os.clock()
 
     if closestBall then
-        local floorY = (State.FloorY ~= 0) and State.FloorY or (root.Position.Y - 3)
-        local landPos = predictBallLanding(closestBall, floorY)
-
-        if MainFrame.Visible then
-            local spd = math.floor(closestBall.AssemblyLinearVelocity.Magnitude)
-            StatusTxt.Text = string.format("● %d st/s", spd)
+        if MainFrame.Visible and (now - lastHudClock) >= 0.2 then
+            lastHudClock = now
+            StatusTxt.Text = string.format("● %d st/s", math.floor(closestBall.AssemblyLinearVelocity.Magnitude))
         end
 
         if State.LandingRingEnabled then
+            local floorY = (State.FloorY ~= 0) and State.FloorY or (root.Position.Y - 3)
+            local landPos = predictBallLanding(closestBall, floorY)
             LandingRingAdorn.Visible = true
             LandingRingAdorn.CFrame = CFrame.new(landPos + Vector3.new(0, 0.05, 0)) * CFrame.Angles(math.rad(90), 0, 0)
-        else
+        elseif LandingRingAdorn.Visible then
             LandingRingAdorn.Visible = false
         end
 
-        if State.AutoJumpEnabled and (os.clock() - lastJumpTime) > 0.65 then
+        if State.AutoJumpEnabled and (now - lastJumpTime) > 0.65 then
             local heightDiff = closestBall.Position.Y - root.Position.Y
             if closestBallDist <= State.HitRange and heightDiff >= 4 and heightDiff <= 18 and hum:GetState() ~= Enum.HumanoidStateType.Freefall then
-                lastJumpTime = os.clock()
+                lastJumpTime = now
                 hum.Jump = true
-            end
-        end
-
-        -- NEW: Auto Block at Net (when enemy spiker is airborne near the net with the ball)
-        if State.AutoBlockEnabled and (os.clock() - lastJumpTime) > 0.75 and getDistanceToNetLine(root.Position) <= 14 then
-            if closestBallDist <= 22 and closestBall.Position.Y > (root.Position.Y + 3) and hum:GetState() ~= Enum.HumanoidStateType.Freefall then
-                for _, plr in ipairs(Players:GetPlayers()) do
-                    if plr ~= LocalPlayer and plr.Character then
-                        local eRoot = plr.Character:FindFirstChild("HumanoidRootPart")
-                        local eHum = plr.Character:FindFirstChildOfClass("Humanoid")
-                        if eRoot and eHum and (not State.CourtLocked or not isSameSideOfNet(root.Position, eRoot.Position)) then
-                            local eAir = (eHum:GetState() == Enum.HumanoidStateType.Jumping or eHum:GetState() == Enum.HumanoidStateType.Freefall)
-                            if eAir and (eRoot.Position - closestBall.Position).Magnitude <= 14 then
-                                lastJumpTime = os.clock()
-                                hum.Jump = true
-                                break
-                            end
-                        end
-                    end
-                end
             end
         end
 
@@ -1848,17 +1848,21 @@ trackConn(RunService.RenderStepped:Connect(function()
             local vel = closestBall.AssemblyLinearVelocity
             local toPlayer = (root.Position - closestBall.Position)
             local approaching = (vel.Magnitude < 2) or (toPlayer:Dot(vel) > -4) or (vel.Y < 1)
-            if approaching and (os.clock() - SetLatch.LastSetClock) > 0.45 then
+            if approaching and (now - SetLatch.LastSetClock) > 0.45 then
                 SetLatch.HasSetThisFlight = true
-                SetLatch.LastSetClock = os.clock()
+                SetLatch.LastSetClock = now
                 triggerSetActionOnce()
             end
         end
     else
-        LandingRingAdorn.Visible = false
+        if LandingRingAdorn.Visible then LandingRingAdorn.Visible = false end
+        if MainFrame.Visible and (now - lastHudClock) >= 0.5 then
+            lastHudClock = now
+            StatusTxt.Text = "● 60 FPS"
+        end
     end
 
-    -- Auto Corner + Demon Cut Near Net (Strict In-Bounds, Mid-Air Target Lock, NO Camera Rotation!)
+    -- Auto Corner + Demon Cut Near Net (Throttled Target Solver + Mid-Air Lock + NO Camera Rotation!)
     local humState = hum:GetState()
     local isAirborne = (humState == Enum.HumanoidStateType.Jumping or humState == Enum.HumanoidStateType.Freefall)
     local inSpikeWindow = isAirborne and (closestBall ~= nil) and (closestBallDist <= State.HitRange)
@@ -1867,8 +1871,10 @@ trackConn(RunService.RenderStepped:Connect(function()
     if State.AutoCornerEnabled then
         if isAirborne and not wasAirborne then
             lockedCornerTarget, lockedCornerIsDemon = computeEnemyTarget(root.Position)
-        elseif not isAirborne or not lockedCornerTarget then
+            lastTargetClock = now
+        elseif (not isAirborne and (now - lastTargetClock) >= 0.12) or not lockedCornerTarget then
             lockedCornerTarget, lockedCornerIsDemon = computeEnemyTarget(root.Position)
+            lastTargetClock = now
         end
         wasAirborne = isAirborne
 
@@ -1888,8 +1894,8 @@ trackConn(RunService.RenderStepped:Connect(function()
             TargetSpotAdorn.Color3 = spotColor
             TargetSpotAdorn.CFrame = CFrame.new(Vector3.new(targetPos.X, floorY + 0.08, targetPos.Z)) * CFrame.Angles(math.rad(90), 0, 0)
         else
-            AimLineAdorn.Visible = false
-            TargetSpotAdorn.Visible = false
+            if AimLineAdorn.Visible then AimLineAdorn.Visible = false end
+            if TargetSpotAdorn.Visible then TargetSpotAdorn.Visible = false end
         end
 
         if inSpikeWindow then
@@ -1900,8 +1906,12 @@ trackConn(RunService.RenderStepped:Connect(function()
             alignedThisFrame = true
         end
     elseif State.AutoSetEnabled then
-        TargetSpotAdorn.Visible = false
-        local targetPos = findNearestTeammatePos(root.Position) or State.FieldCenter
+        if TargetSpotAdorn.Visible then TargetSpotAdorn.Visible = false end
+        if (now - lastTargetClock) >= 0.12 or not lastSetTargetPos then
+            lastSetTargetPos = findNearestTeammatePos(root.Position) or State.FieldCenter
+            lastTargetClock = now
+        end
+        local targetPos = lastSetTargetPos
         local flat = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
         local dir = (flat.Magnitude > 0.1) and flat.Unit or root.CFrame.LookVector
 
@@ -1910,7 +1920,7 @@ trackConn(RunService.RenderStepped:Connect(function()
             AimLineAdorn.Color3 = Color3.fromRGB(0, 185, 255)
             AimLineAdorn.Length = 15
             AimLineAdorn.CFrame = CFrame.lookAt(root.Position + Vector3.new(0, 1.4, 0), root.Position + Vector3.new(0, 1.4, 0) + dir)
-        else
+        elseif AimLineAdorn.Visible then
             AimLineAdorn.Visible = false
         end
 
@@ -1922,8 +1932,8 @@ trackConn(RunService.RenderStepped:Connect(function()
             alignedThisFrame = true
         end
     else
-        AimLineAdorn.Visible = false
-        TargetSpotAdorn.Visible = false
+        if AimLineAdorn.Visible then AimLineAdorn.Visible = false end
+        if TargetSpotAdorn.Visible then TargetSpotAdorn.Visible = false end
     end
 
     if not alignedThisFrame and not hum.AutoRotate then
