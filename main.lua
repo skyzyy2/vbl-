@@ -1,8 +1,8 @@
--- VBL HUB v16 (Luau) - True Zero-Lag, Zero-360 Screen Spin, Realistic In-Bounds VBL Corners
--- Fixes in v16:
--- 1) ZERO 360° SCREEN SPIN: Removed AutoShiftLock / CameraRelative completely; camera never rotates; zeros angular velocity
--- 2) REALISTIC VBL COURT BOUNDS: Adjusted default playable court to 46x88 studs so spikes land IN-BOUNDS, never OUT
--- 3) TRUE ZERO LAG: Removed per-card UIGradients, moved loop to lightweight Heartbeat, throttled target/HUD updates
+-- VBL HUB v17 (Luau) - Crimson Carbon Pro GUI + Reliable Goal FX & Sounds on Every Point
+-- Updates in v17:
+-- 1) NEW GUI DESIGN: Crimson Carbon Pro theme (#0B0C10 carbon + #FF3B5C crimson-coral to #FF8A3D amber accents)
+-- 2) GOAL FX + SOUNDS ON EVERY GOAL: Plays Goal/Score VFX + matching Sound from template or ReplicatedStorage on every point!
+-- 3) ZERO-LAG & ZERO-360: Lightweight Heartbeat, welded Ball Hitbox, no ShiftLock/camera spin, realistic 46x88 VBL court
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -39,8 +39,8 @@ local function getGuiParent()
 end
 
 local guiParent = getGuiParent()
-local UI_NAME = "VBLHubV16"
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", "VBLHubV15", UI_NAME }) do
+local UI_NAME = "VBLHubV17"
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", "VBLHubV15", "VBLHubV16", UI_NAME }) do
     local old = guiParent:FindFirstChild(oldName)
     if old then pcall(function() old:Destroy() end) end
 end
@@ -261,6 +261,28 @@ table.insert(Threads, task.spawn(function()
             for _, sub in ipairs(child:GetChildren()) do hookScoreObj(sub) end
         end
     end
+    -- Also watch PlayerGui score TextLabels so Goal FX fires after EVERY scored point!
+    for _, gui in ipairs(PlayerGui:GetChildren()) do
+        if gui:IsA("ScreenGui") and gui.Name ~= UI_NAME then
+            for _, desc in ipairs(gui:GetDescendants()) do
+                if desc:IsA("TextLabel") then
+                    local dn = string.lower(desc.Name)
+                    local pn = desc.Parent and string.lower(desc.Parent.Name) or ""
+                    if string.find(dn, "score", 1, true) or string.find(pn, "score", 1, true) then
+                        local lastNum = tonumber(desc.Text)
+                        trackConn(desc:GetPropertyChangedSignal("Text"):Connect(function()
+                            local curNum = tonumber(desc.Text)
+                            if curNum and (not lastNum or curNum > lastNum) then
+                                local pos = lastBallPosForScore or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and LocalPlayer.Character.HumanoidRootPart.Position) or State.FieldCenter
+                                triggerScoreFXOnce(pos)
+                            end
+                            lastNum = curNum
+                        end))
+                    end
+                end
+            end
+        end
+    end
 end))
 
 local function getClosestCachedBall(originPos)
@@ -454,16 +476,35 @@ playScoreFXAt = function(position)
             clone.Parent = anchor
         end
 
+        local playedSound = false
         for _, d in ipairs(anchor:GetDescendants()) do
             if d:IsA("ParticleEmitter") then
-                local count = tonumber(d:GetAttribute("EmitCount")) or math.max(d.Rate, 28)
+                local count = tonumber(d:GetAttribute("EmitCount")) or math.max(d.Rate, 30)
                 d:Emit(count)
             elseif d:IsA("Sound") then
+                d.TimePosition = 0
+                if d.Volume <= 0 then d.Volume = 0.8 end
                 d:Play()
+                playedSound = true
             end
         end
 
-        task.delay(2.6, function() if anchor and anchor.Parent then anchor:Destroy() end end)
+        -- If the GoalFX template had no Sound inside, look for a matching Sound in ReplicatedStorage/SoundService!
+        if not playedSound then
+            local targetLower = string.lower(tmpl.Name)
+            for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+                if obj:IsA("Sound") and string.find(string.lower(obj.Name), targetLower, 1, true) then
+                    local s = obj:Clone()
+                    s.TimePosition = 0
+                    if s.Volume <= 0 then s.Volume = 0.8 end
+                    s.Parent = anchor
+                    s:Play()
+                    break
+                end
+            end
+        end
+
+        task.delay(2.8, function() if anchor and anchor.Parent then anchor:Destroy() end end)
     end)
 end
 
@@ -1070,7 +1111,7 @@ end
     end
 
     local ScreenGui = trackInst(Instance.new("ScreenGui"))
-ScreenGui.Name = "VBLHubV16"; ScreenGui.ResetOnSpawn = false
+ScreenGui.Name = "VBLHubV17"; ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; ScreenGui.Parent = guiParent
 
 local AdornFolder = Instance.new("Folder"); AdornFolder.Name = "VBLAdornments"; AdornFolder.Parent = ScreenGui
@@ -1131,23 +1172,23 @@ FloatingToggle.TextColor3 = Color3.fromRGB(235, 255, 250); FloatingToggle.TextSi
 FloatingToggle.ZIndex = 10; FloatingToggle.Parent = ScreenGui
 addCorner(FloatingToggle, 28)
 local floatStroke = addStroke(FloatingToggle, Color3.fromRGB(255, 255, 255), 2.2, 0.05)
-addGradient(floatStroke, Color3.fromRGB(0, 240, 195), Color3.fromRGB(130, 85, 255), 45)
+addGradient(floatStroke, Color3.fromRGB(255, 59, 92), Color3.fromRGB(255, 138, 61), 45)
 makeDraggable(FloatingToggle, FloatingToggle)
 
 local MainFrame = Instance.new("Frame")
 MainFrame.Size = UDim2.fromOffset(585, 435); MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
-MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0); MainFrame.BackgroundColor3 = Color3.fromRGB(10, 13, 22)
+MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0); MainFrame.BackgroundColor3 = Color3.fromRGB(11, 12, 16)
 MainFrame.BorderSizePixel = 0; MainFrame.ClipsDescendants = true; MainFrame.Visible = false; MainFrame.Parent = ScreenGui
 addCorner(MainFrame, 18)
 
 local mainStroke = addStroke(MainFrame, Color3.fromRGB(255, 255, 255), 1.8, 0.15)
-addGradient(mainStroke, Color3.fromRGB(0, 240, 195), Color3.fromRGB(130, 85, 255), 125)
+addGradient(mainStroke, Color3.fromRGB(255, 59, 92), Color3.fromRGB(255, 138, 61), 125)
 
 local mainBgGrad = Instance.new("UIGradient")
 mainBgGrad.Color = ColorSequence.new({
-    ColorSequenceKeypoint.new(0, Color3.fromRGB(14, 20, 34)),
-    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(9, 12, 20)),
-    ColorSequenceKeypoint.new(1, Color3.fromRGB(18, 14, 34)),
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(18, 15, 22)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(11, 12, 16)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(24, 15, 20)),
 })
 mainBgGrad.Rotation = 135; mainBgGrad.Parent = MainFrame
 
@@ -1158,7 +1199,7 @@ local MainScale = Instance.new("UIScale"); MainScale.Scale = 0.05; MainScale.Par
 local TopGlow = Instance.new("Frame")
 TopGlow.Size = UDim2.new(1, 0, 0, 3); TopGlow.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 TopGlow.BorderSizePixel = 0; TopGlow.ZIndex = 3; TopGlow.Parent = MainFrame
-addGradient(TopGlow, Color3.fromRGB(0, 240, 195), Color3.fromRGB(135, 85, 255), 0)
+addGradient(TopGlow, Color3.fromRGB(255, 59, 92), Color3.fromRGB(255, 138, 61), 0)
 
 local TopBar = Instance.new("Frame")
 TopBar.Size = UDim2.new(1, 0, 0, 54); TopBar.Position = UDim2.fromOffset(0, 3)
@@ -1170,7 +1211,7 @@ local LogoBadge = Instance.new("Frame")
 LogoBadge.Size = UDim2.fromOffset(34, 34); LogoBadge.Position = UDim2.fromOffset(14, 10)
 LogoBadge.BackgroundColor3 = Color3.fromRGB(255, 255, 255); LogoBadge.BorderSizePixel = 0
 LogoBadge.ZIndex = 3; LogoBadge.Parent = TopBar
-addCorner(LogoBadge, 10); addGradient(LogoBadge, Color3.fromRGB(0, 235, 185), Color3.fromRGB(85, 115, 255), 135)
+addCorner(LogoBadge, 10); addGradient(LogoBadge, Color3.fromRGB(255, 59, 92), Color3.fromRGB(255, 138, 61), 135)
 
 local LogoText = Instance.new("TextLabel")
 LogoText.Size = UDim2.fromScale(1, 1); LogoText.BackgroundTransparency = 1
@@ -1186,7 +1227,7 @@ Title.TextSize = 16; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZInd
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.fromOffset(310, 14); SubTitle.Position = UDim2.fromOffset(58, 30)
 SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamSemibold
-SubTitle.Text = "ZERO-LAG  •  IN-BOUNDS CORNERS  •  1x AUTO SET v16"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
+SubTitle.Text = "CRIMSON CARBON PRO  •  GOAL FX + SOUNDS v17"; SubTitle.TextColor3 = Color3.fromRGB(195, 150, 165)
 SubTitle.TextSize = 10; SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.ZIndex = 3; SubTitle.Parent = TopBar
 
 local StatusPill = Instance.new("Frame")
@@ -1253,13 +1294,13 @@ table.insert(Threads, task.spawn(function()
     local sText = Instance.new("TextLabel")
     sText.Size = UDim2.new(1, 0, 0, 34); sText.Position = UDim2.fromOffset(0, 15)
     sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
-    sText.Text = "VBL HUB v16"; sText.TextColor3 = Color3.fromRGB(242, 250, 255)
+    sText.Text = "VBL HUB v17"; sText.TextColor3 = Color3.fromRGB(255, 244, 246)
     sText.TextSize = 25; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
 
     local sSub = Instance.new("TextLabel")
     sSub.Size = UDim2.new(1, 0, 0, 18); sSub.Position = UDim2.fromOffset(0, 50)
     sSub.BackgroundTransparency = 1; sSub.Font = Enum.Font.GothamBold
-    sSub.Text = "ZERO-LAG  •  IN-BOUNDS CORNERS"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
+    sSub.Text = "CRIMSON CARBON  •  GOAL FX + SOUNDS"; sSub.TextColor3 = Color3.fromRGB(255, 95, 115)
     sSub.TextSize = 11; sSub.TextTransparency = 1; sSub.ZIndex = 21; sSub.Parent = splash
 
     TweenService:Create(splash, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.04 }):Play()
@@ -1281,8 +1322,8 @@ local function switchTab(name)
     for btnName, btn in pairs(TabButtons) do
         local active = (btnName == name)
         TweenService:Create(btn, TweenInfo.new(0.16, Enum.EasingStyle.Quad), {
-            BackgroundColor3 = active and Color3.fromRGB(0, 215, 175) or Color3.fromRGB(22, 29, 46),
-            TextColor3 = active and Color3.fromRGB(9, 13, 22) or Color3.fromRGB(165, 185, 215),
+            BackgroundColor3 = active and Color3.fromRGB(255, 59, 92) or Color3.fromRGB(22, 24, 32),
+            TextColor3 = active and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(165, 172, 188),
         }):Play()
     end
 end
@@ -1327,7 +1368,7 @@ local function addToggleRow(parentPage, labelText, initial, callback)
 
     local value = initial
     local function refresh(instant)
-        local targetBg = value and Color3.fromRGB(0, 220, 175) or Color3.fromRGB(42, 52, 74)
+        local targetBg = value and Color3.fromRGB(255, 59, 92) or Color3.fromRGB(42, 46, 60)
         local targetPos = value and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
         if instant then
             pillBtn.BackgroundColor3 = targetBg; knob.Position = targetPos
