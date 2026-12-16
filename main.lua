@@ -1,10 +1,8 @@
--- VBL HUB v12 (Luau) - In-Bounds Smart Corner, Mobile-Safe 1x Auto Set, Score FX & Fast Flags (FPS Boost)
--- Updates in v12:
--- 1) REMOVED AUTO RECEIVE: Cleanly removed Auto Move/Receive; kept & polished 1x Single-Shot Auto Set
--- 2) MOBILE-SAFE AUTO SET: Never sends keyboard 'Q' events on touch devices (prevents PC HUD/controls from appearing!)
--- 3) IN-BOUNDS AUTO CORNER: Clamps & scores 6 safe in-bounds spots on the enemy court so hits never go OUT
--- 4) SCORE/GOAL FX ON POINT: Triggers Goal FX on score value change OR ball despawn after a point
--- 5) FAST FLAGS (FPS BOOST): Safe pcall setfflag + Low-GFX lighting/terrain optimizations for zero lag
+-- VBL HUB v13 (Luau) - Full VBL Court Scale, Legit Humanized Corners, Auto Block & FFlags
+-- Updates in v13:
+-- 1) FULL VBL COURT SCALE: Default 108x210 studs (2:1 regulation ratio) + improved full-court & net detection
+-- 2) LEGIT HUMANIZED CORNERS: Smooth human-like turn (no robotic snap) + subtle random in-bounds variance (±3.5 studs)
+-- 3) NEW: AUTO BLOCK AT NET + LIVE BALL SPEED HUD: Jumps to block enemy spiker near the net + shows live ball speed!
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -41,8 +39,8 @@ local function getGuiParent()
 end
 
 local guiParent = getGuiParent()
-local UI_NAME = "VBLHubV12"
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", UI_NAME }) do
+local UI_NAME = "VBLHubV13"
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", UI_NAME }) do
     local old = guiParent:FindFirstChild(oldName)
     if old then pcall(function() old:Destroy() end) end
 end
@@ -79,11 +77,14 @@ local State = {
     SetKeyCode = Enum.KeyCode.Q, -- Used ONLY on PC (never on mobile touch!)
 
     AutoJumpEnabled = false,
+    AutoBlockEnabled = false,    -- NEW: Auto-jump to block when enemy is airborne near net with ball
     HitRange = 16,
-    InBoundsMargin = 6,          -- Studs inset from sidelines/endlines so spikes stay IN-BOUNDS
+    InBoundsMargin = 8,          -- Studs inset from sidelines/endlines so spikes stay IN-BOUNDS
+    HumanizeAim = true,          -- Legit mode: smooth turn + subtle random spot variance
+    LegitSmoothness = 22,        -- 10..50 (lower = smoother/more human, higher = faster flick)
     SplitAxis = "Z",
-    FieldWidth = 54,
-    FieldLength = 100,
+    FieldWidth = 108,            -- Full Roblox VBL court width (~108 studs)
+    FieldLength = 210,           -- Full Roblox VBL court length (~210 studs, 2:1 ratio)
     FieldCenter = Vector3.new(0, 0, 0),
     CourtLocked = false,
     FloorY = 0,
@@ -725,21 +726,23 @@ local function findNearestCourtToPlayer()
         State.FieldCenter = Vector3.new(bestNet.Position.X, myPos.Y - 3, bestNet.Position.Z)
         State.FloorY = myPos.Y - 3
         if bestNet.Size.X >= bestNet.Size.Z then
-            State.SplitAxis = "Z"; State.FieldWidth = math.clamp(math.floor(bestNet.Size.X), 30, 120)
+            State.SplitAxis = "Z"; State.FieldWidth = math.clamp(math.floor(bestNet.Size.X), 60, 160)
         else
-            State.SplitAxis = "X"; State.FieldWidth = math.clamp(math.floor(bestNet.Size.Z), 30, 120)
+            State.SplitAxis = "X"; State.FieldWidth = math.clamp(math.floor(bestNet.Size.Z), 60, 160)
         end
-        if bestFloor and (bestFloor.Position - bestNet.Position).Magnitude < 60 then
+        if bestFloor and (bestFloor.Position - bestNet.Position).Magnitude < 80 then
             State.FloorY = bestFloor.Position.Y + bestFloor.Size.Y * 0.5
-            State.FieldLength = math.clamp(math.floor(math.max(bestFloor.Size.X, bestFloor.Size.Z)), 50, 180)
+            State.FieldLength = math.clamp(math.floor(math.max(bestFloor.Size.X, bestFloor.Size.Z)), 120, 260)
+        else
+            State.FieldLength = math.clamp(State.FieldWidth * 2, 120, 260)
         end
         State.CourtLocked = true
         return true, "Net (" .. State.SplitAxis .. ")"
     elseif bestFloor then
         State.FieldCenter = bestFloor.Position
         State.FloorY = bestFloor.Position.Y + bestFloor.Size.Y * 0.5
-        State.FieldWidth = math.clamp(math.floor(math.min(bestFloor.Size.X, bestFloor.Size.Z)), 30, 120)
-        State.FieldLength = math.clamp(math.floor(math.max(bestFloor.Size.X, bestFloor.Size.Z)), 50, 180)
+        State.FieldWidth = math.clamp(math.floor(math.min(bestFloor.Size.X, bestFloor.Size.Z)), 60, 160)
+        State.FieldLength = math.clamp(math.floor(math.max(bestFloor.Size.X, bestFloor.Size.Z)), 120, 260)
         State.SplitAxis = (bestFloor.Size.Z >= bestFloor.Size.X) and "Z" or "X"
         State.CourtLocked = true
         return true, bestFloor.Name
@@ -889,27 +892,33 @@ local function pickMostOpenSpot(candidates, originPos)
     return bestSpot
 end
 
--- Computes safe IN-BOUNDS target pos + returns isDemonCut boolean
+-- Computes safe IN-BOUNDS target pos + subtle human variance + returns isDemonCut boolean
 local function computeEnemyTarget(originPos)
     local t = getEnemyTargetsForPlayer(originPos)
     local nearNet = getDistanceToNetLine(originPos) <= State.DemonCutDist
+    local chosen, isDemon = nil, false
 
     if State.CornerMode == "Demon Cut" or (State.DemonCutNearNet and nearNet) then
-        return pickMostOpenSpot({ t.CutLeft, t.CutRight }, originPos), true
+        chosen, isDemon = pickMostOpenSpot({ t.CutLeft, t.CutRight }, originPos), true
     elseif State.CornerMode == "Enemy Left" then
-        return t.DeepLeft, false
+        chosen = t.DeepLeft
     elseif State.CornerMode == "Enemy Right" then
-        return t.DeepRight, false
+        chosen = t.DeepRight
     elseif State.CornerMode == "Line Shot" then
-        local spot = ((t.DeepLeft - originPos).Magnitude <= (t.DeepRight - originPos).Magnitude) and t.DeepLeft or t.DeepRight
-        return spot, false
+        chosen = ((t.DeepLeft - originPos).Magnitude <= (t.DeepRight - originPos).Magnitude) and t.DeepLeft or t.DeepRight
     elseif State.CornerMode == "Cross Cut" then
-        local spot = ((t.DeepLeft - originPos).Magnitude >= (t.DeepRight - originPos).Magnitude) and t.DeepLeft or t.DeepRight
-        return spot, false
+        chosen = ((t.DeepLeft - originPos).Magnitude >= (t.DeepRight - originPos).Magnitude) and t.DeepLeft or t.DeepRight
     else
-        -- "Auto Smart": evaluates all 4 safe Mid+Deep corners to find the most open in-bounds spot!
-        return pickMostOpenSpot({ t.DeepLeft, t.DeepRight, t.MidLeft, t.MidRight }, originPos), false
+        chosen = pickMostOpenSpot({ t.DeepLeft, t.DeepRight, t.MidLeft, t.MidRight }, originPos)
     end
+
+    if State.HumanizeAim and chosen then
+        local jitterX = (math.random() * 2 - 1) * 3.8
+        local jitterZ = (math.random() * 2 - 1) * 3.8
+        chosen = clampToEnemyInBounds(chosen + Vector3.new(jitterX, 0, jitterZ), originPos)
+    end
+
+    return chosen, isDemon
 end
 
 local function predictBallLanding(ballPart, floorY)
@@ -946,7 +955,7 @@ end
 -- UI Builder (v10 Aurora Glass UI)
 ---------------------------------------------------------------------
 local ScreenGui = trackInst(Instance.new("ScreenGui"))
-ScreenGui.Name = "VBLHubV12"; ScreenGui.ResetOnSpawn = false
+ScreenGui.Name = "VBLHubV13"; ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; ScreenGui.Parent = guiParent
 
 local AdornFolder = Instance.new("Folder"); AdornFolder.Name = "VBLAdornments"; AdornFolder.Parent = ScreenGui
@@ -1062,7 +1071,7 @@ Title.TextSize = 16; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZInd
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.fromOffset(310, 14); SubTitle.Position = UDim2.fromOffset(58, 30)
 SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamSemibold
-SubTitle.Text = "IN-BOUNDS CORNER  •  1x AUTO SET  •  FFLAGS v12"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
+SubTitle.Text = "FULL COURT 108x210  •  LEGIT CORNERS  •  AUTO BLOCK v13"; SubTitle.TextColor3 = Color3.fromRGB(125, 148, 182)
 SubTitle.TextSize = 10; SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.ZIndex = 3; SubTitle.Parent = TopBar
 
 local StatusPill = Instance.new("Frame")
@@ -1129,13 +1138,13 @@ table.insert(Threads, task.spawn(function()
     local sText = Instance.new("TextLabel")
     sText.Size = UDim2.new(1, 0, 0, 34); sText.Position = UDim2.fromOffset(0, 15)
     sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
-    sText.Text = "VBL HUB v12"; sText.TextColor3 = Color3.fromRGB(242, 250, 255)
+    sText.Text = "VBL HUB v13"; sText.TextColor3 = Color3.fromRGB(242, 250, 255)
     sText.TextSize = 25; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
 
     local sSub = Instance.new("TextLabel")
     sSub.Size = UDim2.new(1, 0, 0, 18); sSub.Position = UDim2.fromOffset(0, 50)
     sSub.BackgroundTransparency = 1; sSub.Font = Enum.Font.GothamBold
-    sSub.Text = "IN-BOUNDS CORNER  •  FFLAGS FPS BOOST"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
+    sSub.Text = "LEGIT CORNERS  •  AUTO BLOCK  •  FFLAGS"; sSub.TextColor3 = Color3.fromRGB(0, 235, 185)
     sSub.TextSize = 11; sSub.TextTransparency = 1; sSub.ZIndex = 21; sSub.Parent = splash
 
     TweenService:Create(splash, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.04 }):Play()
@@ -1547,6 +1556,8 @@ local setAutoSetUI = addToggleRow(AutoPage, "Auto Set (1x Mobile-Safe! Key: F)",
 end)
 
 addToggleRow(AutoPage, "Auto Jump (Spike Timing)", State.AutoJumpEnabled, function(v) State.AutoJumpEnabled = v end)
+addToggleRow(AutoPage, "Auto Block at Net (Enemy Spike)", State.AutoBlockEnabled, function(v) State.AutoBlockEnabled = v end)
+addToggleRow(AutoPage, "Legit Humanized Corners (Anti-Robot)", State.HumanizeAim, function(v) State.HumanizeAim = v end)
 
 do
     local row = Instance.new("Frame")
@@ -1594,12 +1605,13 @@ do
     end)
 end
 
-addSliderRow(AutoPage, "In-Bounds Safe Margin", 2, 14, State.InBoundsMargin, function(v) State.InBoundsMargin = v end)
-addSliderRow(AutoPage, "Demon Cut Net Distance", 8, 25, State.DemonCutDist, function(v) State.DemonCutDist = v end)
+addSliderRow(AutoPage, "Legit Aim Smoothness (%)", 10, 50, State.LegitSmoothness, function(v) State.LegitSmoothness = v end)
+addSliderRow(AutoPage, "In-Bounds Safe Margin", 4, 18, State.InBoundsMargin, function(v) State.InBoundsMargin = v end)
+addSliderRow(AutoPage, "Demon Cut Net Distance", 8, 28, State.DemonCutDist, function(v) State.DemonCutDist = v end)
 addSliderRow(AutoPage, "1x Auto Set Trigger Range", 8, 22, State.SetTriggerRange, function(v) State.SetTriggerRange = v end)
 addSliderRow(AutoPage, "Spike Trigger Range", 8, 28, State.HitRange, function(v) State.HitRange = v end)
-addSliderRow(AutoPage, "Court Width", 30, 120, State.FieldWidth, function(v) State.FieldWidth = v end)
-addSliderRow(AutoPage, "Court Length", 50, 160, State.FieldLength, function(v) State.FieldLength = v end)
+addSliderRow(AutoPage, "Court Width (Full ~108)", 60, 160, State.FieldWidth, function(v) State.FieldWidth = v end)
+addSliderRow(AutoPage, "Court Length (Full ~210)", 120, 260, State.FieldLength, function(v) State.FieldLength = v end)
 
 ---------------------------------------------------------------------
 -- Tab 3: ESP & Hitbox
@@ -1785,6 +1797,11 @@ trackConn(RunService.RenderStepped:Connect(function()
         local floorY = (State.FloorY ~= 0) and State.FloorY or (root.Position.Y - 3)
         local landPos = predictBallLanding(closestBall, floorY)
 
+        if MainFrame.Visible then
+            local spd = math.floor(closestBall.AssemblyLinearVelocity.Magnitude)
+            StatusTxt.Text = string.format("● %d st/s", spd)
+        end
+
         if State.LandingRingEnabled then
             LandingRingAdorn.Visible = true
             LandingRingAdorn.CFrame = CFrame.new(landPos + Vector3.new(0, 0.05, 0)) * CFrame.Angles(math.rad(90), 0, 0)
@@ -1797,6 +1814,26 @@ trackConn(RunService.RenderStepped:Connect(function()
             if closestBallDist <= State.HitRange and heightDiff >= 4 and heightDiff <= 18 and hum:GetState() ~= Enum.HumanoidStateType.Freefall then
                 lastJumpTime = os.clock()
                 hum.Jump = true
+            end
+        end
+
+        -- NEW: Auto Block at Net (when enemy spiker is airborne near the net with the ball)
+        if State.AutoBlockEnabled and (os.clock() - lastJumpTime) > 0.75 and getDistanceToNetLine(root.Position) <= 14 then
+            if closestBallDist <= 22 and closestBall.Position.Y > (root.Position.Y + 3) and hum:GetState() ~= Enum.HumanoidStateType.Freefall then
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    if plr ~= LocalPlayer and plr.Character then
+                        local eRoot = plr.Character:FindFirstChild("HumanoidRootPart")
+                        local eHum = plr.Character:FindFirstChildOfClass("Humanoid")
+                        if eRoot and eHum and (not State.CourtLocked or not isSameSideOfNet(root.Position, eRoot.Position)) then
+                            local eAir = (eHum:GetState() == Enum.HumanoidStateType.Jumping or eHum:GetState() == Enum.HumanoidStateType.Freefall)
+                            if eAir and (eRoot.Position - closestBall.Position).Magnitude <= 14 then
+                                lastJumpTime = os.clock()
+                                hum.Jump = true
+                                break
+                            end
+                        end
+                    end
+                end
             end
         end
 
@@ -1857,7 +1894,7 @@ trackConn(RunService.RenderStepped:Connect(function()
 
         if inSpikeWindow then
             hum.AutoRotate = false
-            local alpha = State.SmoothAimGuard and 0.55 or 1
+            local alpha = State.HumanizeAim and (State.LegitSmoothness / 100) or (State.SmoothAimGuard and 0.45 or 1)
             local targetRootCF = CFrame.lookAt(root.Position, root.Position + dir)
             root.CFrame = (alpha < 1) and root.CFrame:Lerp(targetRootCF, alpha) or targetRootCF
             alignedThisFrame = true
