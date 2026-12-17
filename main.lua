@@ -455,7 +455,7 @@ local function canSet(hum, root, now)
         return false
     end
     ground.since = ground.since or now
-    return now - ground.since >= .10
+    return now - ground.since >= .04
 end
 local function triggerSetActionOnce(hum,root)
     if not canSet(hum,root,os.clock()) or UserInputService:GetFocusedTextBox() then return false end
@@ -1992,6 +1992,10 @@ addToggleRow(AutoPage,"Полёт мяча    •    голубой / красн
 addToggleRow(AutoPage, "Короткий удар у сетки", State.DemonCutNearNet, function(v)
     State.DemonCutNearNet = v
 end)
+addToggleRow(AutoPage, "Auto Corner ShiftLock", State.AutoLock, function(v)
+    State.AutoLock = v
+    if not v then setShiftLockActive(false) end
+end)
 
 local setAutoSetUI = addToggleRow(AutoPage, "Auto Set    /    F    •    Только на земле", State.AutoSetEnabled, function(v)
     State.AutoSetEnabled = v
@@ -2580,6 +2584,37 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
             drawPath(paths.plan,from,target,math.clamp((target-from).Magnitude*.09,1,7),tint)
         end
 
+        if inSpikeWindow then
+            local flatDir = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
+            local dir = (flatDir.Magnitude > 0.1) and flatDir.Unit or root.CFrame.LookVector
+            if hum.AutoRotate then ground.turned = hum; hum.AutoRotate = false end
+            local alpha = State.SmoothAimGuard and 0.42 or 1
+            turnRootShortestYaw(root, dir, alpha)
+            alignedThisFrame = true
+
+            local cam = workspace.CurrentCamera
+            if cam and State.AutoLock and (UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter or lock.active) then
+                local camCF = cam.CFrame
+                local curLook = camCF.LookVector
+                local curFlat = Vector3.new(curLook.X, 0, curLook.Z)
+                if curFlat.Magnitude > 0.05 then
+                    curFlat = curFlat.Unit
+                    local curYaw = math.atan2(-curFlat.X, -curFlat.Z)
+                    local tgtYaw = math.atan2(-dir.X, -dir.Z)
+                    local diff = (tgtYaw - curYaw + math.pi) % (2 * math.pi) - math.pi
+                    diff = math.clamp(diff, -math.rad(45), math.rad(45))
+                    if math.abs(diff) > 0.02 then
+                        local camAlpha = State.SmoothAimGuard and 0.35 or 0.5
+                        local stepYaw = diff * camAlpha
+                        local focus = cam.Focus.Position
+                        local offset = camCF.Position - focus
+                        local rot = CFrame.Angles(0, stepYaw, 0)
+                        cam.CFrame = CFrame.lookAt(focus + rot:VectorToWorldSpace(offset), focus + rot:VectorToWorldSpace(curLook * 20))
+                    end
+                end
+            end
+        end
+
     elseif State.AutoSetEnabled and ready then
         if TargetSpotAdorn.Visible then TargetSpotAdorn.Visible = false end
         local targetPos=findNearestTeammatePos(root.Position) or (State.CourtLocked and State.FieldCenter)
@@ -2603,7 +2638,7 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
             local alpha = State.SmoothAimGuard and 0.42 or 1
             turnRootShortestYaw(root, dir, alpha)
             alignedThisFrame = true
-            if not SetLatch.HasSetThisFlight and now-SetLatch.LastSetClock>.5 then
+            if not SetLatch.HasSetThisFlight and now-SetLatch.LastSetClock>.35 then
                 SetLatch.LastSetClock=now
                 SetLatch.HasSetThisFlight=triggerSetActionOnce(hum,root)
             end
