@@ -455,7 +455,7 @@ local function canSet(hum, root, now)
         return false
     end
     ground.since = ground.since or now
-    return now - ground.since >= .05
+    return now - ground.since >= .10
 end
 local function triggerSetActionOnce(hum,root)
     if not canSet(hum,root,os.clock()) or UserInputService:GetFocusedTextBox() then return false end
@@ -1992,10 +1992,6 @@ addToggleRow(AutoPage,"Полёт мяча    •    голубой / красн
 addToggleRow(AutoPage, "Короткий удар у сетки", State.DemonCutNearNet, function(v)
     State.DemonCutNearNet = v
 end)
-addToggleRow(AutoPage, "Auto Corner ShiftLock", State.AutoLock, function(v)
-    State.AutoLock = v
-    if not v then setShiftLockActive(false) end
-end)
 
 local setAutoSetUI = addToggleRow(AutoPage, "Auto Set    /    F    •    Только на земле", State.AutoSetEnabled, function(v)
     State.AutoSetEnabled = v
@@ -2607,12 +2603,10 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
             local alpha = State.SmoothAimGuard and 0.42 or 1
             turnRootShortestYaw(root, dir, alpha)
             alignedThisFrame = true
-            if not SetLatch.HasSetThisFlight and now-SetLatch.LastSetClock>.35 then
+            if not SetLatch.HasSetThisFlight and now-SetLatch.LastSetClock>.5 then
                 SetLatch.LastSetClock=now
                 SetLatch.HasSetThisFlight=triggerSetActionOnce(hum,root)
             end
-        elseif SetLatch.HasSetThisFlight and (not closestBall or closestBallDist > State.SetTriggerRange * 1.4) then
-            SetLatch.HasSetThisFlight = false
         end
     else
         if AimLineAdorn.Visible then AimLineAdorn.Visible = false end
