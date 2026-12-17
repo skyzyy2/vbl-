@@ -1,8 +1,8 @@
--- VBL HUB v18 (Luau) - Style-Aware In-Bounds Corners + Ground-Only 1x Auto Set + Crimson Carbon Pro
--- Updates in v18:
--- 1) GROUND-ONLY AUTO SET: Auto Set NEVER triggers while jumping/airborne!
--- 2) STYLE-AWARE CORNERS: Detects equipped VBL Style (Power/Curve/Speed) & adjusts depth/margin so spikes stay IN-BOUNDS
--- 3) STRICT MAP COURT BOUNDS: Caps playable half-court depth (<= 36 studs past net) so it never aims into the out-of-bounds border!
+-- VBL HUB v19 (Luau) - Fixed Goal FX Particles + 2D Sound Playback on Every Goal
+-- Updates in v19:
+-- 1) FIXED GOAL FX PARTICLES: Reparents ParticleEmitters/Attachments directly onto anchor BasePart so they ALWAYS emit!
+-- 2) FIXED 2D SOUND PLAYBACK: Plays Goal Sounds in SoundService (2D global audio, never muffled by distance!)
+-- 3) DYNAMIC SCOREBOARD HOOK: Listens for new Score TextLabels in PlayerGui + CLIENT_BALL despawn
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -39,8 +39,8 @@ local function getGuiParent()
 end
 
 local guiParent = getGuiParent()
-local UI_NAME = "VBLHubV18"
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", "VBLHubV15", "VBLHubV16", "VBLHubV17", UI_NAME }) do
+local UI_NAME = "VBLHubV19"
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", "VBLHubV15", "VBLHubV16", "VBLHubV17", "VBLHubV18", UI_NAME }) do
     local old = guiParent:FindFirstChild(oldName)
     if old then pcall(function() old:Destroy() end) end
 end
@@ -451,11 +451,12 @@ end
 playScoreFXAt = function(position)
     local tmpl = State.SelectedGameScoreFX
     if not tmpl then return end
+    local SoundService = game:GetService("SoundService")
     pcall(function()
         local anchor = Instance.new("Part")
         anchor.Name = "VBLScoreFXAnchor"
         anchor.Anchored = true; anchor.CanCollide = false; anchor.CanTouch = false; anchor.CanQuery = false
-        anchor.Transparency = 1; anchor.Size = Vector3.new(1, 1, 1); anchor.Position = position
+        anchor.Transparency = 1; anchor.Size = Vector3.new(2, 2, 2); anchor.Position = position
         anchor.Parent = workspace
         trackInst(anchor)
 
@@ -477,34 +478,68 @@ playScoreFXAt = function(position)
         end
 
         local playedSound = false
-        for _, d in ipairs(anchor:GetDescendants()) do
+        local soundsToClean = {}
+
+        -- Reparent any ParticleEmitters/Attachments sitting inside a Folder directly onto `anchor` so they ALWAYS emit!
+        for _, d in ipairs(clone:GetDescendants()) do
             if d:IsA("ParticleEmitter") then
-                local count = tonumber(d:GetAttribute("EmitCount")) or math.max(d.Rate, 30)
+                if d.Parent and d.Parent:IsA("Folder") then
+                    d.Parent = anchor
+                end
+                local count = tonumber(d:GetAttribute("EmitCount")) or math.max(d.Rate, 35)
+                d.Enabled = true
                 d:Emit(count)
+                task.delay(0.3, function()
+                    if d and d.Parent then d.Enabled = false end
+                end)
             elseif d:IsA("Sound") then
-                d.TimePosition = 0
-                if d.Volume <= 0 then d.Volume = 0.8 end
-                d:Play()
+                local s = d:Clone()
+                s.TimePosition = 0
+                if s.Volume <= 0 then s.Volume = 1 end
+                s.Parent = SoundService
+                s:Play()
+                table.insert(soundsToClean, s)
                 playedSound = true
             end
         end
 
-        -- If the GoalFX template had no Sound inside, look for a matching Sound in ReplicatedStorage/SoundService!
+        if clone:IsA("ParticleEmitter") then
+            clone.Parent = anchor
+            clone.Enabled = true
+            clone:Emit(35)
+            task.delay(0.3, function() if clone and clone.Parent then clone.Enabled = false end end)
+        elseif clone:IsA("Sound") then
+            local s = clone:Clone()
+            s.TimePosition = 0
+            if s.Volume <= 0 then s.Volume = 1 end
+            s.Parent = SoundService
+            s:Play()
+            table.insert(soundsToClean, s)
+            playedSound = true
+        end
+
+        -- Fallback: search ReplicatedStorage for a matching Sound if template had none
         if not playedSound then
             local targetLower = string.lower(tmpl.Name)
             for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
                 if obj:IsA("Sound") and string.find(string.lower(obj.Name), targetLower, 1, true) then
                     local s = obj:Clone()
                     s.TimePosition = 0
-                    if s.Volume <= 0 then s.Volume = 0.8 end
-                    s.Parent = anchor
+                    if s.Volume <= 0 then s.Volume = 1 end
+                    s.Parent = SoundService
                     s:Play()
+                    table.insert(soundsToClean, s)
                     break
                 end
             end
         end
 
-        task.delay(2.8, function() if anchor and anchor.Parent then anchor:Destroy() end end)
+        task.delay(3.0, function()
+            if anchor and anchor.Parent then anchor:Destroy() end
+            for _, s in ipairs(soundsToClean) do
+                if s and s.Parent then s:Destroy() end
+            end
+        end)
     end)
 end
 
@@ -1134,7 +1169,7 @@ end
     end
 
     local ScreenGui = trackInst(Instance.new("ScreenGui"))
-ScreenGui.Name = "VBLHubV18"; ScreenGui.ResetOnSpawn = false
+ScreenGui.Name = "VBLHubV19"; ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; ScreenGui.Parent = guiParent
 
 local AdornFolder = Instance.new("Folder"); AdornFolder.Name = "VBLAdornments"; AdornFolder.Parent = ScreenGui
@@ -1250,7 +1285,7 @@ Title.TextSize = 16; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZInd
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.fromOffset(310, 14); SubTitle.Position = UDim2.fromOffset(58, 30)
 SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamSemibold
-SubTitle.Text = "STYLE-AWARE CORNERS  •  GROUND AUTO SET v18"; SubTitle.TextColor3 = Color3.fromRGB(195, 150, 165)
+SubTitle.Text = "GOAL FX + 2D SOUNDS  •  STYLE CORNERS v19"; SubTitle.TextColor3 = Color3.fromRGB(195, 150, 165)
 SubTitle.TextSize = 10; SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.ZIndex = 3; SubTitle.Parent = TopBar
 
 local StatusPill = Instance.new("Frame")
@@ -1317,7 +1352,7 @@ table.insert(Threads, task.spawn(function()
     local sText = Instance.new("TextLabel")
     sText.Size = UDim2.new(1, 0, 0, 34); sText.Position = UDim2.fromOffset(0, 15)
     sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
-    sText.Text = "VBL HUB v18"; sText.TextColor3 = Color3.fromRGB(255, 244, 246)
+    sText.Text = "VBL HUB v19"; sText.TextColor3 = Color3.fromRGB(255, 244, 246)
     sText.TextSize = 25; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
 
     local sSub = Instance.new("TextLabel")
