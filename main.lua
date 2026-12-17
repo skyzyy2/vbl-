@@ -1,4 +1,4 @@
--- VBL HUB 23 | Court-relative targeting and grounded set
+-- VBL HUB 24 | Court-relative targeting and grounded set
 -- Client-side direction estimates only. No server-side strike parameters are available.
 -- Optional numeric attributes on the floor/net: PlayableWidth and PlayableLength (studs).
 -- Optional player attributes: SpikeDepthScale, SpikeWidthScale (0.25..1).
@@ -38,8 +38,8 @@ local function getGuiParent()
 end
 
 local guiParent = getGuiParent()
-local UI_NAME = "VBLHubV23"
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", "VBLHubV15", "VBLHubV16", "VBLHubV17", "VBLHubV18", "VBLHubV19", "VBLHubV20", "VBLHubV21", "VBLHubV22", UI_NAME }) do
+local UI_NAME = "VBLHubV24"
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", "VBLHubV15", "VBLHubV16", "VBLHubV17", "VBLHubV18", "VBLHubV19", "VBLHubV20", "VBLHubV21", "VBLHubV22", "VBLHubV23", UI_NAME }) do
     local old = guiParent:FindFirstChild(oldName)
     if old then pcall(function() old:Destroy() end) end
 end
@@ -276,6 +276,18 @@ table.insert(Threads, task.spawn(function()
     end
 end))
 
+-- Track nested balls for predictions only. Do not treat a whole arena model as a ball.
+local flightParts={}
+local function indexFlightPart(part)
+    if not part:IsA("BasePart") then return end
+    local name=string.lower(part.Name):gsub("[%s_%-]","")
+    if name=="ball" or name=="volleyball" or name=="clientball" or name=="gameball" then
+        flightParts[part]=true
+    end
+end
+trackConn(workspace.DescendantAdded:Connect(indexFlightPart))
+trackConn(workspace.DescendantRemoving:Connect(function(p)flightParts[p]=nil end))
+for _,p in ipairs(workspace:GetDescendants()) do indexFlightPart(p) end
 local function getClosestCachedBall(originPos)
     local bestPart, bestDist = nil, math.huge
     for container, part in pairs(ActiveBalls) do
@@ -284,6 +296,12 @@ local function getClosestCachedBall(originPos)
             if d < bestDist then bestDist = d; bestPart = part end
         else
             ActiveBalls[container] = nil
+        end
+    end
+    for part in pairs(flightParts) do
+        if part.Parent and (not part.Anchored or part.AssemblyLinearVelocity.Magnitude>.1) then
+            local d=(part.Position-originPos).Magnitude
+            if d<bestDist then bestPart,bestDist=part,d end
         end
     end
     return bestPart, bestDist
@@ -307,7 +325,8 @@ local function findPlayerGuiButton(matchKeywords, excludeKeywords)
                     local btnName = trimLower(desc.Name)
                     local parentName = desc.Parent and trimLower(desc.Parent.Name) or ""
                     local lbl = desc:FindFirstChildWhichIsA("TextLabel", true)
-                    local lblText = lbl and trimLower(lbl.Text) or ""
+                    local lblText = desc:IsA("TextButton") and trimLower(desc.Text) or ""
+                    if lblText=="" and lbl then lblText=trimLower(lbl.Text) end
 
                     local excluded = false
                     for _, ex in ipairs(excludeKeywords) do
@@ -365,19 +384,21 @@ end
 
 -- Optional native toggle. Never toggle a pre-existing lock or use a blind mobile tap.
 local function nativeState(btn)
-    if btn then
-        if not btn.Parent then return nil end
-        for _,k in ipairs({"ShiftLockEnabled","IsLocked","Toggled"}) do
-            local val=btn:GetAttribute(k)
-            if type(val)=="boolean" then return val end
+    if btn and not btn.Parent then return nil end
+    for _,obj in ipairs({btn or LocalPlayer,LocalPlayer,LocalPlayer.Character}) do
+        for _,k in ipairs({"ShiftLockEnabled","ShiftLocked","IsShiftLocked","MouseLocked","IsLocked","Toggled"}) do
+            if obj==btn or (k~="IsLocked" and k~="Toggled") then
+                local val=obj:GetAttribute(k)
+                if type(val)=="boolean" then return val end
+                local flag=obj:FindFirstChild(k)
+                if flag and flag:IsA("BoolValue") then return flag.Value end
+            end
         end
-        return nil
     end
-    if not UserInputService.KeyboardEnabled then return nil end
     local ok,enabled=pcall(function()
         return UserSettings():GetService("UserGameSettings").RotationType==Enum.RotationType.CameraRelative
     end)
-    if ok then return enabled end
+    if ok and (enabled or not btn) then return enabled end
     return nil
 end
 local function pressLock(btn)
@@ -393,24 +414,24 @@ function lock.release()
     lock.active=false
     if lock.sent and nativeState(lock.btn)==true then pressLock(lock.btn) end
     lock.btn,lock.sent=nil,nil
-
 end
 local function setShiftLockActive(active)
     if not active or not State.AutoLock or not lock.focused or UserInputService:GetFocusedTextBox() then
         lock.release()
+        lock.retry=nil
         return
     end
-    if lock.active then return end
-    lock.active=true
-    if UserInputService.MouseBehavior==Enum.MouseBehavior.LockCenter then return end
+    if lock.active or (lock.retry and os.clock()<lock.retry) then return end
+    lock.retry=os.clock()+.18
     local btn=UserInputService.TouchEnabled and findMobileShiftLockButton() or nil
+    if not btn and not UserInputService.KeyboardEnabled then return end
+    if not btn and UserInputService.MouseBehavior==Enum.MouseBehavior.LockCenter then return end
     local state=nativeState(btn)
-    if state==true then return end
-    if state==false and (btn or not UserInputService.TouchEnabled) and not UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
-        and not UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then
-        lock.btn=btn
-        lock.sent=pressLock(btn)
-        if lock.sent then return end
+    if state==true then lock.active=true;return end
+    if state==nil or UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+        or UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then return end
+    if pressLock(btn) then
+        lock.btn=btn;lock.sent=true;lock.active=true
     end
 end
 
@@ -965,10 +986,10 @@ end
 function cfg.geometry(a,b,c)
     local x=Vector3.new(b.X-a.X,0,b.Z-a.Z)
     local w=x.Magnitude
-    if w<6 or w>400 then return nil end
+    if w<5.9999 or w>400.0001 then return nil end
     local normal=Vector3.new(-x.Z,0,x.X).Unit
     local distance=(c-a):Dot(normal)
-    if math.abs(distance)<10 or math.abs(distance)>600 then return nil end
+    if math.abs(distance)<9.9999 or math.abs(distance)>600.0001 then return nil end
     if distance<0 then normal=normal*(-1) end
     return {center=a+x*.5+normal*(math.abs(distance)*.5),normal=normal,w=w,l=math.abs(distance)}
 end
@@ -984,7 +1005,7 @@ local function findNearestCourtToPlayer()
     local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
     if not root then return false, "No Character" end
     local myPos = root.Position
-    if court.manual and State.CourtLocked and within(myPos) then return true,"Вручную" end
+    if court.manual and State.CourtLocked then return true,"Вручную" end
     court.manual=false
     court.nextScan=os.clock()+1.5
     local bestNet, bestNetDist = nil, 90
@@ -1092,25 +1113,24 @@ local function profile()
     return id,math.clamp(tune.d or tonumber(LocalPlayer:GetAttribute("SpikeDepthScale")) or d,.25,1),
         math.clamp(tune.w or tonumber(LocalPlayer:GetAttribute("SpikeWidthScale")) or w,.25,1)
 end
+-- Always use the same local axes as the editor and the in/out test.
 local function getEnemyTargetsForPlayer(pos)
     local _,depth,width=profile()
     local f=court.normal*(side(pos)>=0 and -1 or 1)
     local right=Vector3.new(-f.Z,0,f.X)
     local margin=math.clamp(State.InBoundsMargin,4,18)
-    local edge=math.max(0,State.FieldWidth*.5-margin)*width
-    local deep=math.min(State.FieldLength*.5-.25,math.max(1,(State.FieldLength*.5-margin)*depth))
+    local hw,hl=State.FieldWidth*.5,State.FieldLength*.5
+    local edge=(hw-math.min(margin,hw*.38))*width
+    local deep=(hl-math.min(margin,hl*.38))*depth
     local points={}
     local function pair(key,z)
         local center=State.FieldCenter+f*z
-        local lateral=(pos-State.FieldCenter):Dot(right)
-        local span=(math.abs(side(pos))+z)*math.tan(math.rad(66))
-        points[key.."Left"]=center+right*math.clamp(lateral-span,-edge,edge)
-        points[key.."Right"]=center+right*math.clamp(lateral+span,-edge,edge)
-
+        points[key.."Left"]=center-right*edge
+        points[key.."Right"]=center+right*edge
     end
     pair("Deep",deep)
-    pair("Mid",deep*.62)
-    pair("Cut",math.min(deep,7.5))
+    pair("Mid",deep*.66)
+    pair("Cut",math.min(deep*.45,7.5))
     return points
 end
 
@@ -1155,7 +1175,8 @@ local function pickMostOpenSpot(candidates, originPos)
             end
         end
         local forward=math.abs(ray:Dot(court.normal))/dist
-        local rank=clearance+.45*lane+.10*math.abs(side(spot))-12*math.max(0,.58-forward)
+        local bias=math.abs(side(spot))/math.max(1,State.FieldLength*.5)
+        local rank=clearance+.45*lane+5*bias-5*math.max(0,.58-forward)
         if rank>score then score,best=rank,spot end
     end
     return best
@@ -1166,7 +1187,7 @@ local function computeEnemyTarget(originPos)
     local nearNet = getDistanceToNetLine(originPos) <= State.DemonCutDist
     local chosen, isDemon = nil, false
 
-    if State.CornerMode == "Demon Cut" or (State.CornerMode=="Auto Smart" and State.DemonCutNearNet and nearNet) then
+    if State.CornerMode == "Demon Cut" then
         chosen, isDemon = pickMostOpenSpot({ t.CutLeft, t.CutRight }, originPos), true
     elseif State.CornerMode == "Enemy Left" then
         chosen = t.DeepLeft
@@ -1177,7 +1198,13 @@ local function computeEnemyTarget(originPos)
     elseif State.CornerMode == "Cross Cut" then
         chosen = ((t.DeepLeft - originPos).Magnitude >= (t.DeepRight - originPos).Magnitude) and t.DeepLeft or t.DeepRight
     else
-        chosen = pickMostOpenSpot({ t.DeepLeft, t.DeepRight, t.MidLeft, t.MidRight }, originPos)
+        local options={t.DeepLeft,t.DeepRight,t.MidLeft,t.MidRight}
+        if State.DemonCutNearNet and nearNet then
+            table.insert(options,t.CutLeft)
+            table.insert(options,t.CutRight)
+        end
+        chosen=pickMostOpenSpot(options,originPos)
+        isDemon=chosen==t.CutLeft or chosen==t.CutRight
     end
 
     return chosen, isDemon
@@ -1233,7 +1260,7 @@ end
     end
 
     local ScreenGui = trackInst(Instance.new("ScreenGui"))
-ScreenGui.Name = "VBLHubV23"; ScreenGui.ResetOnSpawn = false
+ScreenGui.Name = "VBLHubV24"; ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; ScreenGui.Parent = guiParent
 
 local AdornFolder = Instance.new("Folder"); AdornFolder.Name = "VBLAdornments"; AdornFolder.Parent = ScreenGui
@@ -1288,20 +1315,7 @@ local function drawPath(pool,from,to,lift,color)
         prev=point
     end
 end
-do
-    local tag=Instance.new("TextLabel")
-    tag.AnchorPoint=Vector2.new(.5,1)
-    tag.Size=UDim2.fromOffset(112,25)
-    tag.BackgroundColor3=Color3.fromRGB(9,18,32)
-    tag.BackgroundTransparency=.12
-    tag.Font=Enum.Font.GothamBold
-    tag.TextSize=13
-    tag.ZIndex=4;tag.Visible=false;tag.Parent=ScreenGui
-    local curve=Instance.new("UICorner");curve.CornerRadius=UDim.new(0,8);curve.Parent=tag
-    paths.tag=tag
-end
 local function clearPaths()
-    paths.tag.Visible=false
     drawPath(paths.plan);drawPath(paths.flight)
     AimLineAdorn.Visible=false;TargetSpotAdorn.Visible=false;LandingRingAdorn.Visible=false
 end
@@ -1402,7 +1416,7 @@ Title.TextSize = 16; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZInd
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.fromOffset(310, 14); SubTitle.Position = UDim2.fromOffset(58, 30)
 SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamSemibold
-SubTitle.Text = "COURT CONTROL    /    23"; SubTitle.TextColor3 = Color3.fromRGB(144, 200, 220)
+SubTitle.Text = "COURT CONTROL    /    24"; SubTitle.TextColor3 = Color3.fromRGB(144, 200, 220)
 SubTitle.TextSize = 10; SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.ZIndex = 3; SubTitle.Parent = TopBar
 
 local StatusPill = Instance.new("Frame")
@@ -1413,7 +1427,7 @@ addCorner(StatusPill, 12); addStroke(StatusPill, Color3.fromRGB(0, 235, 175), 1,
 
 local StatusTxt = Instance.new("TextLabel")
 StatusTxt.Size = UDim2.fromScale(1, 1); StatusTxt.BackgroundTransparency = 1
-StatusTxt.Font = Enum.Font.GothamBold; StatusTxt.Text = "● VBL 23"
+StatusTxt.Font = Enum.Font.GothamBold; StatusTxt.Text = "● VBL 24"
 StatusTxt.TextColor3 = Color3.fromRGB(0, 240, 185); StatusTxt.TextSize = 10; StatusTxt.ZIndex = 4; StatusTxt.Parent = StatusPill
 
 local MinBtn = Instance.new("TextButton")
@@ -1470,7 +1484,7 @@ table.insert(Threads, task.spawn(function()
     local sText = Instance.new("TextLabel")
     sText.Size = UDim2.new(1, 0, 0, 34); sText.Position = UDim2.fromOffset(0, 15)
     sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
-    sText.Text = "VBL HUB 23"; sText.TextColor3 = Color3.fromRGB(255, 244, 246)
+    sText.Text = "VBL HUB 24"; sText.TextColor3 = Color3.fromRGB(255, 244, 246)
     sText.TextSize = 25; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
 
     local sSub = Instance.new("TextLabel")
@@ -1499,7 +1513,7 @@ cfg.words["Каталог"]={"Каталог","Goals & Bundles"};cfg.words["Goal
 cfg.words["Обзор"]={"Обзор","ESP & Hitbox"};cfg.words["ESP & Hitbox"]=cfg.words["Обзор"]
 cfg.words["Движение"]={"Движение","Movement"};cfg.words["Movement"]=cfg.words["Движение"]
 cfg.words["Авто Shift Lock при ударе    /    выкл = свободный"]={"Авто Shift Lock при ударе    /    выкл = свободный","Auto Shift Lock on spike    /    off = free"};cfg.words["Auto Shift Lock on spike    /    off = free"]=cfg.words["Авто Shift Lock при ударе    /    выкл = свободный"]
-cfg.words["Цель удара    •    жёлтый пунктир"]={"Цель удара    •    жёлтый пунктир","Suggested target    •    yellow dashes"};cfg.words["Suggested target    •    yellow dashes"]=cfg.words["Цель удара    •    жёлтый пунктир"]
+cfg.words["Цель удара    •    зелёный при наведении"]={"Цель удара    •    зелёный при наведении","Shot target    •    green when aligned"};cfg.words["Shot target    •    green when aligned"]=cfg.words["Цель удара    •    зелёный при наведении"]
 cfg.words["Полёт мяча    •    голубой / красный за линией"]={"Полёт мяча    •    голубой / красный за линией","Ball flight    •    blue in / red out"};cfg.words["Ball flight    •    blue in / red out"]=cfg.words["Полёт мяча    •    голубой / красный за линией"]
 cfg.words["Короткий удар у сетки"]={"Короткий удар у сетки","Cut near the net"};cfg.words["Cut near the net"]=cfg.words["Короткий удар у сетки"]
 cfg.words["Auto Set    /    F    •    Только на земле"]={"Auto Set    /    F    •    Только на земле","Auto Set    /    F    •    Ground only"};cfg.words["Auto Set    /    F    •    Ground only"]=cfg.words["Auto Set    /    F    •    Только на земле"]
@@ -1973,7 +1987,7 @@ addToggleRow(AutoPage,"Авто Shift Lock при ударе    /    выкл = 
     State.AutoLock=v
     if not v then lock.release() end
 end)
-addToggleRow(AutoPage,"Цель удара    •    жёлтый пунктир",State.AimLineEnabled,function(v) State.AimLineEnabled=v end)
+addToggleRow(AutoPage,"Цель удара    •    зелёный при наведении",State.AimLineEnabled,function(v) State.AimLineEnabled=v end)
 addToggleRow(AutoPage,"Полёт мяча    •    голубой / красный за линией",State.LandingRingEnabled,function(v) State.LandingRingEnabled=v end)
 addToggleRow(AutoPage, "Короткий удар у сетки", State.DemonCutNearNet, function(v)
     State.DemonCutNearNet = v
@@ -2027,7 +2041,10 @@ do
         cachedShiftLockBtn = nil
         local sBtn = findMobileSetButton()
         local slBtn = findMobileShiftLockButton()
-        testBtn.Text = string.format("Set: %s  |  ShiftLock: %s", sBtn and sBtn.Name or "PC Q", slBtn and slBtn.Name or "Default")
+        local known=nativeState(slBtn)
+        local result=known==nil and tr("статус недоступен","unknown state") or (known and tr("вкл","on") or tr("выкл","off"))
+        if not slBtn and not UserInputService.KeyboardEnabled then result=tr("нет кнопки","no button") end
+        testBtn.Text=string.format("Set: %s  |  Shift Lock: %s • %s",sBtn and sBtn.Name or "Q",slBtn and slBtn.Name or "Shift",result)
         task.delay(2.5, function()
             if testBtn and testBtn.Parent then cfg.label(testBtn,"Проверить кнопки паса и Shift Lock") end
         end)
@@ -2357,7 +2374,9 @@ do
     cancel.Activated:Connect(function()finish(false)end)
     commit.Activated:Connect(function()
         if not preview then return end
-        cfg.apply(preview);finish(true);notify(cfg.save())
+        cfg.apply(preview)
+        finish(true)
+        notify(cfg.save())
     end)
     local function mark(x,y)
         if not cfg.edit or #points>=3 then return end
@@ -2381,7 +2400,7 @@ do
             local t=(points[1].Y-ray.Origin.Y)/ray.Direction.Y
             if t<=0 or t>1200 then return end
             p=ray.Origin+ray.Direction*t
-            if #points==1 and ((p-points[1]).Magnitude<6 or (p-points[1]).Magnitude>400) then
+            if #points==1 and ((p-points[1]).Magnitude<5.9999 or (p-points[1]).Magnitude>400.0001) then
                 hint.Text=tr("Укажи другой конец задней линии","Choose the far end of this baseline");return
             end
         end
@@ -2476,31 +2495,18 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
     end
     if landing then
         local color=State.CourtLocked and not inLines(landing) and paths.out or paths.blue
-        local camera=workspace.CurrentCamera
-        paths.tag.Visible=false
-        if camera then
-            local pixel,visible=camera:WorldToScreenPoint(landing)
-            if visible then
-                local word=State.CourtLocked and (inLines(landing) and tr("ПОЛЕ","IN") or tr("АУТ","OUT")) or tr("МЯЧ","BALL")
-                paths.tag.Text=string.format("%s  %.2f%s",word,eta,tr(" с"," s"))
-                paths.tag.TextColor3=color
-                paths.tag.Position=UDim2.fromOffset(pixel.X,pixel.Y-12)
-                paths.tag.Visible=true
-            end
-        end
         LandingRingAdorn.Visible=true
         LandingRingAdorn.Color3=color
         LandingRingAdorn.CFrame=CFrame.new(landing+Vector3.new(0,.09,0))*CFrame.Angles(math.rad(90),0,0)
         drawPath(paths.flight,closestBall.Position,landing+Vector3.new(0,radius,0),workspace.Gravity*eta*eta/8,color)
     else
-        paths.tag.Visible=false
-        LandingRingAdorn.Visible=false
+            LandingRingAdorn.Visible=false
         drawPath(paths.flight)
     end
     if closestBall then
         if MainFrame.Visible and now-lastHudClock>=.1 then
             lastHudClock=now
-            StatusTxt.Text=eta and string.format("↓ %.2f с",eta) or string.format("%d st/s",math.floor(closestBall.AssemblyLinearVelocity.Magnitude))
+            StatusTxt.Text=string.format("%d st/s",math.floor(closestBall.AssemblyLinearVelocity.Magnitude))
         end
 
         if State.AutoJumpEnabled and (now - lastJumpTime) > 0.65 then
@@ -2531,11 +2537,21 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
     -- Corners are visual guidance only. The game handles native Shift Lock.
     local humState = hum:GetState()
     local isAirborne = (humState == Enum.HumanoidStateType.Jumping or humState == Enum.HumanoidStateType.Freefall)
-    local inSpikeWindow = isAirborne and (closestBall ~= nil) and (closestBallDist <= State.HitRange)
+    local inSpikeWindow = isAirborne and closestBall~=nil and closestBallDist<=State.HitRange
+    if not inSpikeWindow and isAirborne and closestBall then
+        local relative=closestBall.Position-root.Position
+        local velocity=closestBall.AssemblyLinearVelocity-root.AssemblyLinearVelocity
+        local lead=math.clamp(-relative:Dot(velocity)/math.max(velocity:Dot(velocity),.01),0,.09)
+        inSpikeWindow=(relative+velocity*lead).Magnitude<=State.HitRange
+    end
     local alignedThisFrame = false
 
     local setting=State.AutoSetEnabled and ready and closestBall and closestBallDist<=State.SetTriggerRange
     local corner=State.AutoCornerEnabled and State.CourtLocked and not setting
+    if court.lastRevision~=court.revision or court.lastMode~=State.CornerMode then
+        court.lastRevision=court.revision;court.lastMode=State.CornerMode
+        lockedCornerTarget=nil
+    end
     if not corner or not State.AimLineEnabled then drawPath(paths.plan) end
     setShiftLockActive(State.AutoCornerEnabled and inSpikeWindow and not MainFrame.Visible)
     if corner then
@@ -2551,10 +2567,17 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
         if State.AimLineEnabled then
             local from=inSpikeWindow and closestBall.Position or root.Position+Vector3.new(0,3.8,0)
             local target=Vector3.new(targetPos.X,State.FloorY+.08,targetPos.Z)
-            TargetSpotAdorn.Color3=paths.gold
+            local camera=workspace.CurrentCamera
+            local facing=camera and camera.CFrame.LookVector or root.CFrame.LookVector
+            local flat=Vector3.new(facing.X,0,facing.Z)
+            local offset=target-root.Position
+            local desired=Vector3.new(offset.X,0,offset.Z)
+            local aligned=flat.Magnitude>.01 and desired.Magnitude>.01 and flat.Unit:Dot(desired.Unit)>=math.cos(math.rad(5))
+            local tint=aligned and Color3.fromRGB(66,255,158) or paths.gold
+            TargetSpotAdorn.Color3=tint
             TargetSpotAdorn.CFrame=CFrame.new(target)*CFrame.Angles(math.rad(90),0,0)
             -- A guide to the selected target, not a measured launch velocity.
-            drawPath(paths.plan,from,target,math.clamp((target-from).Magnitude*.09,1,7),paths.gold)
+            drawPath(paths.plan,from,target,math.clamp((target-from).Magnitude*.09,1,7),tint)
         end
 
     elseif State.AutoSetEnabled and ready then
