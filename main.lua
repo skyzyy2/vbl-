@@ -1,4 +1,4 @@
--- VBL HUB 21 | Court-relative targeting and grounded set
+-- VBL HUB 22 | Court-relative targeting and grounded set
 -- Client-side direction estimates only. No server-side strike parameters are available.
 -- Optional numeric attributes on the floor/net: PlayableWidth and PlayableLength (studs).
 -- Optional player attributes: SpikeDepthScale, SpikeWidthScale (0.25..1).
@@ -38,8 +38,8 @@ local function getGuiParent()
 end
 
 local guiParent = getGuiParent()
-local UI_NAME = "VBLHubV21"
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", "VBLHubV15", "VBLHubV16", "VBLHubV17", "VBLHubV18", "VBLHubV19", "VBLHubV20", UI_NAME }) do
+local UI_NAME = "VBLHubV22"
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", "VBLHubV15", "VBLHubV16", "VBLHubV17", "VBLHubV18", "VBLHubV19", "VBLHubV20", "VBLHubV21", UI_NAME }) do
     local old = guiParent:FindFirstChild(oldName)
     if old then pcall(function() old:Destroy() end) end
 end
@@ -81,7 +81,8 @@ local State = {
     FloorY = 0,
 
     -- ESP & Hitbox
-    LandingRingEnabled = false,
+    AutoLock = false,
+    LandingRingEnabled = true,
     AimLineEnabled = true,
     PlayerEspEnabled = false,
     QuickButtonsEnabled = true,
@@ -142,7 +143,8 @@ local function clearBallBoxes()
         TrackedBallBoxes[ball] = nil
     end
 end
-
+local lock={active=false,focused=true}
+local ground = {since=nil, block=0}
 env.__VBLHubCleanup = function()
     for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
     for _, th in ipairs(Threads) do pcall(function() task.cancel(th) end) end
@@ -150,12 +152,11 @@ env.__VBLHubCleanup = function()
     clearBallBoxes()
     clearPlayerEsp()
     restoreHiddenBallVisuals()
-    pcall(function()
-        UserSettings():GetService("UserGameSettings").RotationType = Enum.RotationType.MovementRelative
-    end)
+    if lock.release then lock.release() end
+
     local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
     if hum then
-        hum.AutoRotate = true
+        if ground.turned==hum then hum.AutoRotate=true end
         if State.CustomSpeedEnabled then hum.WalkSpeed = DefaultWalkSpeed end
         if State.CustomJumpEnabled then hum.JumpPower = DefaultJumpPower end
     end
@@ -360,15 +361,75 @@ local function findMobileShiftLockButton()
     if cachedShiftLockBtn and cachedShiftLockBtn.Parent and cachedShiftLockBtn.Visible then
         return cachedShiftLockBtn
     end
-    cachedShiftLockBtn = findPlayerGuiButton({ "shiftlock", "shift_lock", "mouselock", "lock" }, { "unlock", "block", "clock" })
+    cachedShiftLockBtn = findPlayerGuiButton({ "shiftlock", "shift_lock", "mouselock", "shift lock" }, { "unlock", "block", "clock" })
     return cachedShiftLockBtn
 end
 
-local function setShiftLockActive(_)
-    -- Disabled in v16: never touch ShiftLock/RotationType so screen NEVER spins 360°!
+-- Optional native toggle. Never toggle a pre-existing lock or use a blind mobile tap.
+local function nativeState(btn)
+    if btn then
+        if not btn.Parent then return nil end
+        for _,k in ipairs({"ShiftLockEnabled","IsLocked","Toggled"}) do
+            local val=btn:GetAttribute(k)
+            if type(val)=="boolean" then return val end
+        end
+        return nil
+    end
+    if not UserInputService.KeyboardEnabled then return nil end
+    local ok,enabled=pcall(function()
+        return UserSettings():GetService("UserGameSettings").RotationType==Enum.RotationType.CameraRelative
+    end)
+    if ok then return enabled end
+    return nil
 end
+local function pressLock(btn)
+    if btn then return fireGuiButton(btn) end
+    if not VirtualInputManager then return false end
+    return pcall(function()
+        VirtualInputManager:SendKeyEvent(true,Enum.KeyCode.LeftShift,false,game)
+        VirtualInputManager:SendKeyEvent(false,Enum.KeyCode.LeftShift,false,game)
+    end)
+end
+function lock.release()
+    if not lock.active then return end
+    lock.active=false
+    if lock.sent and nativeState(lock.btn)==true then pressLock(lock.btn) end
+    if lock.saved and UserInputService.MouseBehavior==Enum.MouseBehavior.LockCenter then
+        UserInputService.MouseBehavior=lock.saved
+    end
+    lock.saved,lock.btn,lock.sent=nil,nil,nil
+end
+local function setShiftLockActive(active)
+    if not active or not State.AutoLock or not lock.focused or UserInputService:GetFocusedTextBox() then
+        lock.release()
+        return
+    end
+    if lock.active then return end
+    lock.active=true
+    if UserInputService.MouseBehavior==Enum.MouseBehavior.LockCenter then return end
+    local btn=UserInputService.TouchEnabled and findMobileShiftLockButton() or nil
+    local state=nativeState(btn)
+    if state==true then return end
+    if state==false and (btn or not UserInputService.TouchEnabled) and not UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+        and not UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then
+        lock.btn=btn
+        lock.sent=pressLock(btn)
+        if lock.sent then return end
+    end
+    if UserInputService.MouseEnabled and UserInputService.MouseBehavior==Enum.MouseBehavior.Default then
+        lock.saved=UserInputService.MouseBehavior
+        UserInputService.MouseBehavior=Enum.MouseBehavior.LockCenter
+    end
+end
+trackConn(RunService.RenderStepped:Connect(function()
+    if lock.active and lock.saved and UserInputService.MouseBehavior==Enum.MouseBehavior.Default then
+        UserInputService.MouseBehavior=Enum.MouseBehavior.LockCenter
+    end
+end))
+trackConn(UserInputService.WindowFocusReleased:Connect(function() lock.focused=false;lock.release() end))
+trackConn(UserInputService.WindowFocused:Connect(function() lock.focused=true end))
+trackConn(LocalPlayer.CharacterRemoving:Connect(function() lock.release();ground.since=nil end))
 
-local ground = {since=nil, block=0}
 trackConn(UserInputService.JumpRequest:Connect(function()
     ground.block = os.clock() + .16
     ground.since = nil
@@ -966,9 +1027,11 @@ local function getEnemyTargetsForPlayer(pos)
     local points={}
     local function pair(key,z)
         local center=State.FieldCenter+f*z
-        local span=math.min(edge,(math.abs(side(pos))+z)*math.tan(math.rad(66)))
-        points[key.."Left"]=center-right*span
-        points[key.."Right"]=center+right*span
+        local lateral=(pos-State.FieldCenter):Dot(right)
+        local span=(math.abs(side(pos))+z)*math.tan(math.rad(66))
+        points[key.."Left"]=center+right*math.clamp(lateral-span,-edge,edge)
+        points[key.."Right"]=center+right*math.clamp(lateral+span,-edge,edge)
+
     end
     pair("Deep",deep)
     pair("Mid",math.max(5,deep*.62))
@@ -995,40 +1058,40 @@ for _, plr in ipairs(Players:GetPlayers()) do trackPlayerCharacter(plr) end
 trackConn(Players.PlayerAdded:Connect(trackPlayerCharacter))
 trackConn(Players.PlayerRemoving:Connect(function(plr) CachedPlayerRoots[plr] = nil end))
 
+-- Evaluate projected defender positions, interception lanes and approach angle in court space.
 local function pickMostOpenSpot(candidates, originPos)
-    local bestSpot, bestClearance = nil, -1
-    for _, spot in ipairs(candidates) do
-        local minEnemyDist = math.huge
-        for plr, r in pairs(CachedPlayerRoots) do
-            if r and r.Parent then
-                local pos = r.Position
-                if within(pos) and not isSameSideOfNet(originPos,pos) then
-                    local d = (spot - pos).Magnitude
-                    if d < minEnemyDist then minEnemyDist = d end
-                end
+    local best,score=candidates[1],-math.huge
+    for _,spot in ipairs(candidates) do
+        local delta=spot-originPos
+        local ray=Vector3.new(delta.X,0,delta.Z)
+        local dist=math.max(ray.Magnitude,.01)
+        local lead=math.clamp(dist/95,.10,.55)
+        local clearance,lane=32,14
+        for _,r in pairs(CachedPlayerRoots) do
+            if r and r.Parent and within(r.Position) and not isSameSideOfNet(originPos,r.Position) then
+                local vel=r.AssemblyLinearVelocity
+                local drift=Vector3.new(vel.X,0,vel.Z)*lead
+                if drift.Magnitude>7 then drift=drift.Unit*7 end
+                local d=r.Position+drift-originPos
+                local offset=Vector3.new(d.X,0,d.Z)
+                local fraction=math.clamp(offset:Dot(ray)/(dist*dist),0,1)
+                clearance=math.min(clearance,(offset-ray).Magnitude)
+                lane=math.min(lane,(offset-ray*fraction).Magnitude)
             end
         end
-        if minEnemyDist == math.huge then
-            -- No opponents found: pick sharper cross corner
-            local d1 = (candidates[1] - originPos).Magnitude
-            local d2 = (candidates[2] - originPos).Magnitude
-            return (d1 >= d2) and candidates[1] or candidates[2]
-        end
-        if minEnemyDist > bestClearance then
-            bestClearance = minEnemyDist
-            bestSpot = spot
-        end
+        local forward=math.abs(ray:Dot(court.normal))/dist
+        local rank=clearance+.45*lane+.10*math.abs(side(spot))-12*math.max(0,.58-forward)
+        if rank>score then score,best=rank,spot end
     end
-    return bestSpot or candidates[1]
+    return best
 end
 
--- Computes safe IN-BOUNDS target pos + subtle human variance + returns isDemonCut boolean
 local function computeEnemyTarget(originPos)
     local t = getEnemyTargetsForPlayer(originPos)
     local nearNet = getDistanceToNetLine(originPos) <= State.DemonCutDist
     local chosen, isDemon = nil, false
 
-    if State.CornerMode == "Demon Cut" or (State.DemonCutNearNet and nearNet) then
+    if State.CornerMode == "Demon Cut" or (State.CornerMode=="Auto Smart" and State.DemonCutNearNet and nearNet) then
         chosen, isDemon = pickMostOpenSpot({ t.CutLeft, t.CutRight }, originPos), true
     elseif State.CornerMode == "Enemy Left" then
         chosen = t.DeepLeft
@@ -1045,17 +1108,22 @@ local function computeEnemyTarget(originPos)
     return chosen, isDemon
 end
 
-local function predictBallLanding(ballPart, floorY)
-    local p0 = ballPart.Position
-    local v0 = ballPart.AssemblyLinearVelocity
-    local g = workspace.Gravity
-    if g <= 0 then g = 196.2 end
-    local dy = p0.Y - floorY
-    if dy <= 0.2 then return Vector3.new(p0.X, floorY, p0.Z) end
-    local disc = (v0.Y * v0.Y) + (2 * g * dy)
-    if disc < 0 then return Vector3.new(p0.X, floorY, p0.Z) end
-    local t = math.clamp((v0.Y + math.sqrt(disc)) / g, 0, 3.8)
-    return Vector3.new(p0.X + v0.X * t, floorY, p0.Z + v0.Z * t)
+-- Project the ball centre until the bottom of the ball meets the floor.
+local function predictBallLanding(ball, floorY)
+    local p,v=ball.Position,ball.AssemblyLinearVelocity
+    local g=workspace.Gravity
+    local radius=math.max(0,ball.Size.Y*.5)
+    local h=p.Y-floorY-radius
+    if g<=0 or h<-.5 or (h<.08 and v.Y<=0) then return nil end
+    h=math.max(h,0)
+    local time=(v.Y+math.sqrt(v.Y*v.Y+2*g*h))/g
+    if time<=.01 or time>8 then return nil end
+    return Vector3.new(p.X+v.X*time,floorY,p.Z+v.Z*time),time,radius
+end
+local function inLines(pos)
+    local right=Vector3.new(-court.normal.Z,0,court.normal.X)
+    return math.abs(side(pos))<=State.FieldLength*.5 and
+        math.abs((pos-State.FieldCenter):Dot(right))<=State.FieldWidth*.5
 end
 
 local function findNearestTeammatePos(originPos)
@@ -1107,7 +1175,7 @@ end
     end
 
     local ScreenGui = trackInst(Instance.new("ScreenGui"))
-ScreenGui.Name = "VBLHubV21"; ScreenGui.ResetOnSpawn = false
+ScreenGui.Name = "VBLHubV22"; ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; ScreenGui.Parent = guiParent
 
 local AdornFolder = Instance.new("Folder"); AdornFolder.Name = "VBLAdornments"; AdornFolder.Parent = ScreenGui
@@ -1128,7 +1196,44 @@ LandingRingAdorn.Name = "VBLLandingRing"; LandingRingAdorn.Adornee = workspace.T
 LandingRingAdorn.Height = 0.08; LandingRingAdorn.Radius = 2.6; LandingRingAdorn.InnerRadius = 2.1
 LandingRingAdorn.Color3 = Color3.fromRGB(0, 240, 190); LandingRingAdorn.Transparency = 0.35
 LandingRingAdorn.Visible = false; LandingRingAdorn.Parent = AdornFolder
-
+local paths={plan={},flight={},gold=Color3.fromRGB(255,201,60),blue=Color3.fromRGB(72,217,255),out=Color3.fromRGB(255,83,98)}
+local function drawPath(pool,from,to,lift,color)
+    if not from then
+        if pool.shown then
+            for _,line in ipairs(pool) do line.Visible=false end
+            pool.shown=false
+        end
+        return
+    end
+    pool.shown=true
+    local prev=from
+    for i=1,20 do
+        local line=pool[i]
+        if not line then
+            line=Instance.new("LineHandleAdornment")
+            line.Adornee=workspace.Terrain
+            line.AlwaysOnTop=true
+            line.Thickness=pool==paths.flight and 3 or 2
+            line.Transparency=.08
+            line.Parent=AdornFolder
+            pool[i]=line
+        end
+        local u=i/20
+        local point=from+(to-from)*u+Vector3.new(0,lift*4*u*(1-u),0)
+        local length=(point-prev).Magnitude
+        line.Visible=length>.001
+        if line.Visible then
+            line.Color3=color
+            line.Length=length*(pool==paths.plan and .73 or 1)
+            line.CFrame=CFrame.lookAt(prev,point)
+        end
+        prev=point
+    end
+end
+local function clearPaths()
+    drawPath(paths.plan);drawPath(paths.flight)
+    AimLineAdorn.Visible=false;TargetSpotAdorn.Visible=false;LandingRingAdorn.Visible=false
+end
 local function addCorner(inst, radius)
     local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, radius or 10); c.Parent = inst; return c
 end
@@ -1226,7 +1331,7 @@ Title.TextSize = 16; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZInd
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.fromOffset(310, 14); SubTitle.Position = UDim2.fromOffset(58, 30)
 SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamSemibold
-SubTitle.Text = "COURT CONTROL    /    21"; SubTitle.TextColor3 = Color3.fromRGB(144, 200, 220)
+SubTitle.Text = "COURT CONTROL    /    22"; SubTitle.TextColor3 = Color3.fromRGB(144, 200, 220)
 SubTitle.TextSize = 10; SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.ZIndex = 3; SubTitle.Parent = TopBar
 
 local StatusPill = Instance.new("Frame")
@@ -1237,7 +1342,7 @@ addCorner(StatusPill, 12); addStroke(StatusPill, Color3.fromRGB(0, 235, 175), 1,
 
 local StatusTxt = Instance.new("TextLabel")
 StatusTxt.Size = UDim2.fromScale(1, 1); StatusTxt.BackgroundTransparency = 1
-StatusTxt.Font = Enum.Font.GothamBold; StatusTxt.Text = "● VBL 21"
+StatusTxt.Font = Enum.Font.GothamBold; StatusTxt.Text = "● VBL 22"
 StatusTxt.TextColor3 = Color3.fromRGB(0, 240, 185); StatusTxt.TextSize = 10; StatusTxt.ZIndex = 4; StatusTxt.Parent = StatusPill
 
 local MinBtn = Instance.new("TextButton")
@@ -1293,7 +1398,7 @@ table.insert(Threads, task.spawn(function()
     local sText = Instance.new("TextLabel")
     sText.Size = UDim2.new(1, 0, 0, 34); sText.Position = UDim2.fromOffset(0, 15)
     sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
-    sText.Text = "VBL HUB 21"; sText.TextColor3 = Color3.fromRGB(255, 244, 246)
+    sText.Text = "VBL HUB 22"; sText.TextColor3 = Color3.fromRGB(255, 244, 246)
     sText.TextSize = 25; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
 
     local sSub = Instance.new("TextLabel")
@@ -1723,7 +1828,12 @@ local setAutoCornerUI = addToggleRow(AutoPage, "Auto Corner    /    G", State.Au
     if QuickSyncers.CRN then QuickSyncers.CRN() end
     if v and not State.CourtLocked then findNearestCourtToPlayer() end
 end)
-
+addToggleRow(AutoPage,"Авто Shift Lock при ударе    /    выкл = свободный",State.AutoLock,function(v)
+    State.AutoLock=v
+    if not v then lock.release() end
+end)
+addToggleRow(AutoPage,"Цель удара    •    жёлтый пунктир",State.AimLineEnabled,function(v) State.AimLineEnabled=v end)
+addToggleRow(AutoPage,"Полёт мяча    •    голубой / красный за линией",State.LandingRingEnabled,function(v) State.LandingRingEnabled=v end)
 addToggleRow(AutoPage, "Короткий удар у сетки", State.DemonCutNearNet, function(v)
     State.DemonCutNearNet = v
 end)
@@ -1784,7 +1894,7 @@ do
 end
 
 addToggleRow(AutoPage, "Автопрыжок у мяча", State.AutoJumpEnabled, function(v) State.AutoJumpEnabled = v end)
-addToggleRow(AutoPage, "Плавное наведение камеры", State.HumanizeAim, function(v) State.HumanizeAim = v end)
+addToggleRow(AutoPage, "Плавный разворот персонажа", State.HumanizeAim, function(v) State.HumanizeAim = v end)
 
 do
     local row = Instance.new("Frame")
@@ -1887,8 +1997,6 @@ addSliderRow(EspPage, "Hitbox Invisibility (%)", 50, 100, math.floor(State.Hitbo
     State.HitboxTransparency = v / 100; refreshExistingBoxProps()
 end)
 addToggleRow(EspPage, "Opponent & Teammate ESP", State.PlayerEspEnabled, function(v) State.PlayerEspEnabled = v; refreshPlayerEsp() end)
-addToggleRow(EspPage, "Subtle Aim Direction Line", State.AimLineEnabled, function(v) State.AimLineEnabled = v end)
-addToggleRow(EspPage, "Subtle Floor Landing Ring", State.LandingRingEnabled, function(v) State.LandingRingEnabled = v end)
 
 ---------------------------------------------------------------------
 -- Tab 4: Movement & Quick HUD
@@ -1970,7 +2078,6 @@ local QuickLayout = Instance.new("UIListLayout")
 QuickLayout.SortOrder=Enum.SortOrder.LayoutOrder
 QuickLayout.Padding = UDim.new(0, 6); QuickLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center; QuickLayout.Parent = QuickBar
 
-
 local function makeQuickPill(shortName, getVal, onToggle)
     local b = Instance.new("TextButton")
     b.Size = UDim2.fromOffset(62, 42); b.BackgroundColor3 = Color3.fromRGB(14, 20, 34)
@@ -2016,16 +2123,21 @@ local lockedCornerDir = nil
 local lockedCornerIsDemon = false
 local wasAirborne = false
 
-trackConn(RunService.Heartbeat:Connect(function()
+trackConn(RunService.Heartbeat:Connect(function(dt)
     -- Early exit if all active gameplay modules are OFF and menu is hidden
-    if not (State.AutoCornerEnabled or State.AutoSetEnabled or State.AutoJumpEnabled or State.LandingRingEnabled or State.CustomSpeedEnabled or State.CustomJumpEnabled or MainFrame.Visible or ground.turned or AimLineAdorn.Visible or TargetSpotAdorn.Visible or LandingRingAdorn.Visible) then
+    if not (State.AutoCornerEnabled or State.AutoSetEnabled or State.AutoJumpEnabled or State.LandingRingEnabled or State.CustomSpeedEnabled or State.CustomJumpEnabled or MainFrame.Visible or lock.active or paths.plan.shown or paths.flight.shown or ground.turned or AimLineAdorn.Visible or TargetSpotAdorn.Visible or LandingRingAdorn.Visible) then
         ground.since=nil; return
     end
 
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not root or not hum then return end
+    if not root or not hum or hum.Health<=0 then
+        clearPaths();lock.release();lockedCornerDir=nil;wasAirborne=false
+        if ground.turned and ground.turned.Parent then ground.turned.AutoRotate=true end
+        ground.turned=nil
+        return
+    end
 
     if State.CustomSpeedEnabled and hum.WalkSpeed ~= State.WalkSpeed then hum.WalkSpeed = State.WalkSpeed end
     if State.CustomJumpEnabled then
@@ -2041,7 +2153,7 @@ trackConn(RunService.Heartbeat:Connect(function()
         court.mode="Поиск"
         lockedCornerDir=nil
     end
-    if not State.CourtLocked and now>=court.nextScan and (State.AutoCornerEnabled or State.AutoSetEnabled or MainFrame.Visible) then
+    if not State.CourtLocked and now>=court.nextScan and (State.AutoCornerEnabled or State.AutoSetEnabled or State.LandingRingEnabled or MainFrame.Visible) then
         findNearestCourtToPlayer()
     end
     if now>=(court.styleTime or 0) then
@@ -2065,19 +2177,28 @@ trackConn(RunService.Heartbeat:Connect(function()
         if court.showW then court.showW(State.FieldWidth); court.showL(State.FieldLength) end
     end
 
-    if closestBall then
-        if MainFrame.Visible and (now - lastHudClock) >= 0.25 then
-            lastHudClock = now
-            StatusTxt.Text = string.format("● %d st/s", math.floor(closestBall.AssemblyLinearVelocity.Magnitude))
+    local landing,eta,radius
+    if closestBall and State.LandingRingEnabled then
+        local y=State.CourtLocked and State.FloorY or root.Position.Y-hum.HipHeight-root.Size.Y*.5
+        if not State.CourtLocked and hum.FloorMaterial~=Enum.Material.Air then
+            paths.lastFloor=hum.RigType==Enum.HumanoidRigType.R6 and root.Position.Y-3 or y
         end
-
-        if State.LandingRingEnabled then
-            local floorY = State.CourtLocked and State.FloorY or (root.Position.Y - 3)
-            local landPos = predictBallLanding(closestBall, floorY)
-            LandingRingAdorn.Visible = true
-            LandingRingAdorn.CFrame = CFrame.new(landPos + Vector3.new(0, 0.05, 0)) * CFrame.Angles(math.rad(90), 0, 0)
-        elseif LandingRingAdorn.Visible then
-            LandingRingAdorn.Visible = false
+        landing,eta,radius=predictBallLanding(closestBall,State.CourtLocked and y or paths.lastFloor or y)
+    end
+    if landing then
+        local color=State.CourtLocked and not inLines(landing) and paths.out or paths.blue
+        LandingRingAdorn.Visible=true
+        LandingRingAdorn.Color3=color
+        LandingRingAdorn.CFrame=CFrame.new(landing+Vector3.new(0,.09,0))*CFrame.Angles(math.rad(90),0,0)
+        drawPath(paths.flight,closestBall.Position,landing+Vector3.new(0,radius,0),workspace.Gravity*eta*eta/8,color)
+    else
+        LandingRingAdorn.Visible=false
+        drawPath(paths.flight)
+    end
+    if closestBall then
+        if MainFrame.Visible and now-lastHudClock>=.1 then
+            lastHudClock=now
+            StatusTxt.Text=eta and string.format("↓ %.2f с",eta) or string.format("%d st/s",math.floor(closestBall.AssemblyLinearVelocity.Magnitude))
         end
 
         if State.AutoJumpEnabled and (now - lastJumpTime) > 0.65 then
@@ -2105,14 +2226,17 @@ trackConn(RunService.Heartbeat:Connect(function()
         end
     end
 
-    -- Auto Corner + Auto ShiftLock + Demon Cut (Shortest-Arc Yaw + ±68° Clamp -> ZERO 360° Spin!)
+    -- Steering is applied only to the avatar. No writes to CurrentCamera.
     local humState = hum:GetState()
     local isAirborne = (humState == Enum.HumanoidStateType.Jumping or humState == Enum.HumanoidStateType.Freefall)
     local inSpikeWindow = isAirborne and (closestBall ~= nil) and (closestBallDist <= State.HitRange)
     local alignedThisFrame = false
 
     local setting=State.AutoSetEnabled and ready and closestBall and closestBallDist<=State.SetTriggerRange
-    if State.AutoCornerEnabled and State.CourtLocked and not setting then
+    local corner=State.AutoCornerEnabled and State.CourtLocked and not setting
+    if not corner or not State.AimLineEnabled then drawPath(paths.plan) end
+    setShiftLockActive(corner and inSpikeWindow and not MainFrame.Visible)
+    if corner then
         -- Lock target & clamped forward direction STRICTLY ONCE on jump takeoff!
         if (isAirborne and not wasAirborne) or (not isAirborne and (now - lastTargetClock) >= 0.2) or not lockedCornerDir then
             local tPos, isDemon = computeEnemyTarget(root.Position)
@@ -2125,52 +2249,28 @@ trackConn(RunService.Heartbeat:Connect(function()
         end
         wasAirborne = isAirborne
 
-        local targetPos, dir, isDemonCut = lockedCornerTarget, lockedCornerDir, lockedCornerIsDemon
+        local targetPos, dir = lockedCornerTarget, lockedCornerDir
         local delta=targetPos-root.Position
         local planar=Vector3.new(delta.X,0,delta.Z)
         if planar.Magnitude>.1 then dir=clampForwardDir(planar.Unit,getEnemyForwardDir(root.Position)) end
 
+        AimLineAdorn.Visible=false
+        TargetSpotAdorn.Visible=State.AimLineEnabled
         if State.AimLineEnabled then
-            local spotColor = isDemonCut and Color3.fromRGB(225, 75, 255) or (inSpikeWindow and Color3.fromRGB(255, 215, 55) or Color3.fromRGB(0, 240, 190))
-            AimLineAdorn.Visible = true
-            AimLineAdorn.Color3 = spotColor
-            AimLineAdorn.Length = 22
-            AimLineAdorn.CFrame = CFrame.lookAt(root.Position + Vector3.new(0, 0.4, 0), root.Position + Vector3.new(0, 0.4, 0) + dir)
-
-            local floorY = State.CourtLocked and State.FloorY or (root.Position.Y - 3)
-            TargetSpotAdorn.Visible = true
-            TargetSpotAdorn.Color3 = spotColor
-            TargetSpotAdorn.CFrame = CFrame.new(Vector3.new(targetPos.X, floorY + 0.08, targetPos.Z)) * CFrame.Angles(math.rad(90), 0, 0)
-        else
-            if AimLineAdorn.Visible then AimLineAdorn.Visible = false end
-            if TargetSpotAdorn.Visible then TargetSpotAdorn.Visible = false end
+            local from=inSpikeWindow and closestBall.Position or root.Position+Vector3.new(0,3.8,0)
+            local target=Vector3.new(targetPos.X,State.FloorY+.08,targetPos.Z)
+            TargetSpotAdorn.Color3=paths.gold
+            TargetSpotAdorn.CFrame=CFrame.new(target)*CFrame.Angles(math.rad(90),0,0)
+            -- A guide to the selected target, not a measured launch velocity.
+            drawPath(paths.plan,from,target,math.clamp((target-from).Magnitude*.09,1,7),paths.gold)
+        end
+        if inSpikeWindow and lock.focused and not UserInputService:GetFocusedTextBox() then
+            if hum.AutoRotate then ground.turned=hum;hum.AutoRotate=false end
+            local alpha=State.HumanizeAim and 1-(1-State.LegitSmoothness/100)^(60*dt) or 1
+            turnRootShortestYaw(root,dir,alpha)
+            alignedThisFrame=true
         end
 
-        if inSpikeWindow then
-            -- Aim via ShiftLock camera yaw (clamped ±45° from current camera forward, NEVER touches root.CFrame!)
-            local cam = workspace.CurrentCamera
-            if cam then
-                local camCF = cam.CFrame
-                local curLook = camCF.LookVector
-                local curFlat = Vector3.new(curLook.X, 0, curLook.Z)
-                if curFlat.Magnitude > 0.05 then
-                    curFlat = curFlat.Unit
-                    local curYaw = math.atan2(-curFlat.X, -curFlat.Z)
-                    local tgtYaw = math.atan2(-dir.X, -dir.Z)
-                    local diff = (tgtYaw - curYaw + math.pi) % (2 * math.pi) - math.pi
-                    -- Clamp to ±45° so it NEVER spins 180°/360°!
-                    diff = math.clamp(diff, -math.rad(45), math.rad(45))
-                    if math.abs(diff) > 0.02 then
-                        local alpha = State.HumanizeAim and (State.LegitSmoothness / 100) or 0.35
-                        local stepYaw = diff * math.clamp(alpha, 0.08, 0.5)
-                        local focus = cam.Focus.Position
-                        local offset = camCF.Position - focus
-                        local rot = CFrame.Angles(0, stepYaw, 0)
-                        cam.CFrame = CFrame.lookAt(focus + rot:VectorToWorldSpace(offset), focus + rot:VectorToWorldSpace(offset) + rot:VectorToWorldSpace(curLook))
-                    end
-                end
-            end
-        end
     elseif State.AutoSetEnabled and ready then
         setShiftLockActive(false)
         if TargetSpotAdorn.Visible then TargetSpotAdorn.Visible = false end
