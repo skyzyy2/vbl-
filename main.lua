@@ -1,8 +1,7 @@
--- VBL HUB v19 (Luau) - Fixed Goal FX Particles + 2D Sound Playback on Every Goal
--- Updates in v19:
--- 1) FIXED GOAL FX PARTICLES: Reparents ParticleEmitters/Attachments directly onto anchor BasePart so they ALWAYS emit!
--- 2) FIXED 2D SOUND PLAYBACK: Plays Goal Sounds in SoundService (2D global audio, never muffled by distance!)
--- 3) DYNAMIC SCOREBOARD HOOK: Listens for new Score TextLabels in PlayerGui + CLIENT_BALL despawn
+-- VBL HUB v20 (Luau) - ShiftLock Camera Aim (Zero root.CFrame / Zero 360° Spin!) + Goal FX + Ground Set
+-- Fixes in v20:
+-- 1) REMOVED root.CFrame TURNING: Never modifies HumanoidRootPart.CFrame during spikes (eliminates 360° spin!)
+-- 2) SHIFTLOCK CAMERA AIM: Gently steers CurrentCamera yaw (clamped ±45° forward) during spike window
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -39,8 +38,8 @@ local function getGuiParent()
 end
 
 local guiParent = getGuiParent()
-local UI_NAME = "VBLHubV19"
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", "VBLHubV15", "VBLHubV16", "VBLHubV17", "VBLHubV18", UI_NAME }) do
+local UI_NAME = "VBLHubV20"
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", "VBLHubV15", "VBLHubV16", "VBLHubV17", "VBLHubV18", "VBLHubV19", UI_NAME }) do
     local old = guiParent:FindFirstChild(oldName)
     if old then pcall(function() old:Destroy() end) end
 end
@@ -1169,7 +1168,7 @@ end
     end
 
     local ScreenGui = trackInst(Instance.new("ScreenGui"))
-ScreenGui.Name = "VBLHubV19"; ScreenGui.ResetOnSpawn = false
+ScreenGui.Name = "VBLHubV20"; ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; ScreenGui.Parent = guiParent
 
 local AdornFolder = Instance.new("Folder"); AdornFolder.Name = "VBLAdornments"; AdornFolder.Parent = ScreenGui
@@ -1285,7 +1284,7 @@ Title.TextSize = 16; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZInd
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.fromOffset(310, 14); SubTitle.Position = UDim2.fromOffset(58, 30)
 SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamSemibold
-SubTitle.Text = "GOAL FX + 2D SOUNDS  •  STYLE CORNERS v19"; SubTitle.TextColor3 = Color3.fromRGB(195, 150, 165)
+SubTitle.Text = "SHIFTLOCK AIM (NO 360)  •  GOAL FX + SOUNDS v20"; SubTitle.TextColor3 = Color3.fromRGB(195, 150, 165)
 SubTitle.TextSize = 10; SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.ZIndex = 3; SubTitle.Parent = TopBar
 
 local StatusPill = Instance.new("Frame")
@@ -1352,7 +1351,7 @@ table.insert(Threads, task.spawn(function()
     local sText = Instance.new("TextLabel")
     sText.Size = UDim2.new(1, 0, 0, 34); sText.Position = UDim2.fromOffset(0, 15)
     sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
-    sText.Text = "VBL HUB v19"; sText.TextColor3 = Color3.fromRGB(255, 244, 246)
+    sText.Text = "VBL HUB v20"; sText.TextColor3 = Color3.fromRGB(255, 244, 246)
     sText.TextSize = 25; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
 
     local sSub = Instance.new("TextLabel")
@@ -2113,13 +2112,29 @@ trackConn(RunService.Heartbeat:Connect(function()
         end
 
         if inSpikeWindow then
-            setShiftLockActive(true)
-            hum.AutoRotate = false
-            local alpha = State.HumanizeAim and (State.LegitSmoothness / 100) or (State.SmoothAimGuard and 0.45 or 1)
-            turnRootShortestYaw(root, dir, alpha)
-            alignedThisFrame = true
-        else
-            setShiftLockActive(false)
+            -- Aim via ShiftLock camera yaw (clamped ±45° from current camera forward, NEVER touches root.CFrame!)
+            local cam = workspace.CurrentCamera
+            if cam then
+                local camCF = cam.CFrame
+                local curLook = camCF.LookVector
+                local curFlat = Vector3.new(curLook.X, 0, curLook.Z)
+                if curFlat.Magnitude > 0.05 then
+                    curFlat = curFlat.Unit
+                    local curYaw = math.atan2(-curFlat.X, -curFlat.Z)
+                    local tgtYaw = math.atan2(-dir.X, -dir.Z)
+                    local diff = (tgtYaw - curYaw + math.pi) % (2 * math.pi) - math.pi
+                    -- Clamp to ±45° so it NEVER spins 180°/360°!
+                    diff = math.clamp(diff, -math.rad(45), math.rad(45))
+                    if math.abs(diff) > 0.02 then
+                        local alpha = State.HumanizeAim and (State.LegitSmoothness / 100) or 0.35
+                        local stepYaw = diff * math.clamp(alpha, 0.08, 0.5)
+                        local focus = cam.Focus.Position
+                        local offset = camCF.Position - focus
+                        local rot = CFrame.Angles(0, stepYaw, 0)
+                        cam.CFrame = CFrame.lookAt(focus + rot:VectorToWorldSpace(offset), focus + rot:VectorToWorldSpace(curLook * 20))
+                    end
+                end
+            end
         end
     elseif State.AutoSetEnabled then
         setShiftLockActive(false)
