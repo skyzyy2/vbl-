@@ -1,8 +1,8 @@
--- VBL HUB v17 (Luau) - Crimson Carbon Pro GUI + Reliable Goal FX & Sounds on Every Point
--- Updates in v17:
--- 1) NEW GUI DESIGN: Crimson Carbon Pro theme (#0B0C10 carbon + #FF3B5C crimson-coral to #FF8A3D amber accents)
--- 2) GOAL FX + SOUNDS ON EVERY GOAL: Plays Goal/Score VFX + matching Sound from template or ReplicatedStorage on every point!
--- 3) ZERO-LAG & ZERO-360: Lightweight Heartbeat, welded Ball Hitbox, no ShiftLock/camera spin, realistic 46x88 VBL court
+-- VBL HUB v18 (Luau) - Style-Aware In-Bounds Corners + Ground-Only 1x Auto Set + Crimson Carbon Pro
+-- Updates in v18:
+-- 1) GROUND-ONLY AUTO SET: Auto Set NEVER triggers while jumping/airborne!
+-- 2) STYLE-AWARE CORNERS: Detects equipped VBL Style (Power/Curve/Speed) & adjusts depth/margin so spikes stay IN-BOUNDS
+-- 3) STRICT MAP COURT BOUNDS: Caps playable half-court depth (<= 36 studs past net) so it never aims into the out-of-bounds border!
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -39,8 +39,8 @@ local function getGuiParent()
 end
 
 local guiParent = getGuiParent()
-local UI_NAME = "VBLHubV17"
-for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", "VBLHubV15", "VBLHubV16", UI_NAME }) do
+local UI_NAME = "VBLHubV18"
+for _, oldName in ipairs({ "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV4", "VBLHubV5", "VBLHubV6", "VBLHubV7", "VBLHubV8", "VBLHubV9", "VBLHubV10", "VBLHubV11", "VBLHubV12", "VBLHubV13", "VBLHubV14", "VBLHubV15", "VBLHubV16", "VBLHubV17", UI_NAME }) do
     local old = guiParent:FindFirstChild(oldName)
     if old then pcall(function() old:Destroy() end) end
 end
@@ -833,23 +833,24 @@ local function findNearestCourtToPlayer()
         State.FieldCenter = Vector3.new(bestNet.Position.X, myPos.Y - 3, bestNet.Position.Z)
         State.FloorY = myPos.Y - 3
         if bestNet.Size.X >= bestNet.Size.Z then
-            State.SplitAxis = "Z"; State.FieldWidth = math.clamp(math.floor(bestNet.Size.X), 60, 160)
+            State.SplitAxis = "Z"; State.FieldWidth = math.clamp(math.floor(bestNet.Size.X * 0.88), 34, 52)
         else
-            State.SplitAxis = "X"; State.FieldWidth = math.clamp(math.floor(bestNet.Size.Z), 60, 160)
+            State.SplitAxis = "X"; State.FieldWidth = math.clamp(math.floor(bestNet.Size.Z * 0.88), 34, 52)
         end
         if bestFloor and (bestFloor.Position - bestNet.Position).Magnitude < 80 then
             State.FloorY = bestFloor.Position.Y + bestFloor.Size.Y * 0.5
-            State.FieldLength = math.clamp(math.floor(math.max(bestFloor.Size.X, bestFloor.Size.Z)), 120, 260)
+            -- Floor parts include out-of-bounds free zone; playable court inside white lines is ~65%
+            State.FieldLength = math.clamp(math.floor(math.max(bestFloor.Size.X, bestFloor.Size.Z) * 0.65), 60, 88)
         else
-            State.FieldLength = math.clamp(State.FieldWidth * 2, 120, 260)
+            State.FieldLength = 76
         end
         State.CourtLocked = true
         return true, "Net (" .. State.SplitAxis .. ")"
     elseif bestFloor then
         State.FieldCenter = bestFloor.Position
         State.FloorY = bestFloor.Position.Y + bestFloor.Size.Y * 0.5
-        State.FieldWidth = math.clamp(math.floor(math.min(bestFloor.Size.X, bestFloor.Size.Z)), 60, 160)
-        State.FieldLength = math.clamp(math.floor(math.max(bestFloor.Size.X, bestFloor.Size.Z)), 120, 260)
+        State.FieldWidth = math.clamp(math.floor(math.min(bestFloor.Size.X, bestFloor.Size.Z) * 0.65), 34, 52)
+        State.FieldLength = math.clamp(math.floor(math.max(bestFloor.Size.X, bestFloor.Size.Z) * 0.65), 60, 88)
         State.SplitAxis = (bestFloor.Size.Z >= bestFloor.Size.X) and "Z" or "X"
         State.CourtLocked = true
         return true, bestFloor.Name
@@ -907,6 +908,27 @@ local function clampToEnemyInBounds(spot, originPos)
     end
 end
 
+-- Style-Aware Depth & Margin Solver (reads LocalPlayer Style attribute/value)
+local function getStyleProfile()
+    local raw = LocalPlayer:GetAttribute("Style") or LocalPlayer:GetAttribute("EquippedStyle")
+    if not raw then
+        local val = LocalPlayer:FindFirstChild("Style", true)
+        if val and val:IsA("StringValue") then raw = val.Value end
+    end
+    local s = string.lower(tostring(raw or ""))
+    if string.find(s, "ushijima", 1, true) or string.find(s, "wakatoshi", 1, true)
+        or string.find(s, "bokuto", 1, true) or string.find(s, "kiryu", 1, true)
+        or string.find(s, "sanu", 1, true) or string.find(s, "timeskip", 1, true) then
+        -- Power spikers: pull back depth so heavy hits stay inside the backline!
+        return tostring(raw), 0.72, 0.86
+    elseif string.find(s, "oikawa", 1, true) or string.find(s, "sakusa", 1, true)
+        or string.find(s, "atsumu", 1, true) or string.find(s, "miya", 1, true) then
+        -- Curve/Spin spikers: pull in sideline width so curve bends IN-bounds!
+        return tostring(raw), 0.82, 0.76
+    end
+    return (raw and tostring(raw) or "Standard"), 0.82, 0.88
+end
+
 -- Returns 6 safe IN-BOUNDS spots on the ENEMY side (DeepLeft, DeepRight, MidLeft, MidRight, CutLeft, CutRight)
 local function getEnemyTargetsForPlayer(originPos)
     if (not State.CourtLocked) or ((originPos - State.FieldCenter).Magnitude > 150) then
@@ -916,24 +938,25 @@ local function getEnemyTargetsForPlayer(originPos)
             local fwd = cam and Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z) or Vector3.new(0, 0, -1)
             if fwd.Magnitude < 0.05 then fwd = Vector3.new(0, 0, -1) else fwd = fwd.Unit end
             local right = Vector3.new(-fwd.Z, 0, fwd.X)
-            local deepBase = originPos + fwd * 36
-            local midBase = originPos + fwd * 22
-            local cutBase = originPos + fwd * 9
+            local deepBase = originPos + fwd * 30
+            local midBase = originPos + fwd * 19
+            local cutBase = originPos + fwd * 8
             return {
-                DeepLeft = deepBase - right * 16,
-                DeepRight = deepBase + right * 16,
-                MidLeft = midBase - right * 16,
-                MidRight = midBase + right * 16,
-                CutLeft = cutBase - right * 18,
-                CutRight = cutBase + right * 18,
+                DeepLeft = deepBase - right * 14,
+                DeepRight = deepBase + right * 14,
+                MidLeft = midBase - right * 14,
+                MidRight = midBase + right * 14,
+                CutLeft = cutBase - right * 16,
+                CutRight = cutBase + right * 16,
             }
         end
     end
 
+    local _, depthScale, widthScale = getStyleProfile()
     local c = State.FieldCenter
     local margin = math.clamp(State.InBoundsMargin, 2, 14)
-    local hwSafe = math.max(State.FieldWidth * 0.5 - margin, 8)
-    local hlDeep = math.max(State.FieldLength * 0.5 - margin, 14)
+    local hwSafe = math.min(math.max(State.FieldWidth * 0.5 - margin, 8), 20) * widthScale
+    local hlDeep = math.min(math.max(State.FieldLength * 0.5 - margin, 14), 36) * depthScale
     local hlMid = hlDeep * 0.58
     local hlCut = 7.5
 
@@ -1111,7 +1134,7 @@ end
     end
 
     local ScreenGui = trackInst(Instance.new("ScreenGui"))
-ScreenGui.Name = "VBLHubV17"; ScreenGui.ResetOnSpawn = false
+ScreenGui.Name = "VBLHubV18"; ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; ScreenGui.Parent = guiParent
 
 local AdornFolder = Instance.new("Folder"); AdornFolder.Name = "VBLAdornments"; AdornFolder.Parent = ScreenGui
@@ -1227,7 +1250,7 @@ Title.TextSize = 16; Title.TextXAlignment = Enum.TextXAlignment.Left; Title.ZInd
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.fromOffset(310, 14); SubTitle.Position = UDim2.fromOffset(58, 30)
 SubTitle.BackgroundTransparency = 1; SubTitle.Font = Enum.Font.GothamSemibold
-SubTitle.Text = "CRIMSON CARBON PRO  •  GOAL FX + SOUNDS v17"; SubTitle.TextColor3 = Color3.fromRGB(195, 150, 165)
+SubTitle.Text = "STYLE-AWARE CORNERS  •  GROUND AUTO SET v18"; SubTitle.TextColor3 = Color3.fromRGB(195, 150, 165)
 SubTitle.TextSize = 10; SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.ZIndex = 3; SubTitle.Parent = TopBar
 
 local StatusPill = Instance.new("Frame")
@@ -1294,13 +1317,13 @@ table.insert(Threads, task.spawn(function()
     local sText = Instance.new("TextLabel")
     sText.Size = UDim2.new(1, 0, 0, 34); sText.Position = UDim2.fromOffset(0, 15)
     sText.BackgroundTransparency = 1; sText.Font = Enum.Font.GothamBlack
-    sText.Text = "VBL HUB v17"; sText.TextColor3 = Color3.fromRGB(255, 244, 246)
+    sText.Text = "VBL HUB v18"; sText.TextColor3 = Color3.fromRGB(255, 244, 246)
     sText.TextSize = 25; sText.TextTransparency = 1; sText.ZIndex = 21; sText.Parent = splash
 
     local sSub = Instance.new("TextLabel")
     sSub.Size = UDim2.new(1, 0, 0, 18); sSub.Position = UDim2.fromOffset(0, 50)
     sSub.BackgroundTransparency = 1; sSub.Font = Enum.Font.GothamBold
-    sSub.Text = "CRIMSON CARBON  •  GOAL FX + SOUNDS"; sSub.TextColor3 = Color3.fromRGB(255, 95, 115)
+    sSub.Text = "STYLE-AWARE CORNERS  •  GROUND SET"; sSub.TextColor3 = Color3.fromRGB(255, 95, 115)
     sSub.TextSize = 11; sSub.TextTransparency = 1; sSub.ZIndex = 21; sSub.Parent = splash
 
     TweenService:Create(splash, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundTransparency = 0.04 }):Play()
@@ -1999,7 +2022,10 @@ trackConn(RunService.Heartbeat:Connect(function()
             SetLatch.HasSetThisFlight = false
         end
 
-        if State.AutoSetEnabled and not SetLatch.HasSetThisFlight and closestBallDist <= State.SetTriggerRange then
+        -- Ground-Only 1x Auto Set: NEVER triggers while jumping/airborne!
+        local humStateNow = hum:GetState()
+        local isGrounded = (humStateNow ~= Enum.HumanoidStateType.Jumping and humStateNow ~= Enum.HumanoidStateType.Freefall)
+        if State.AutoSetEnabled and isGrounded and not SetLatch.HasSetThisFlight and closestBallDist <= State.SetTriggerRange then
             if (now - SetLatch.LastSetClock) > 0.5 then
                 SetLatch.HasSetThisFlight = true
                 SetLatch.LastSetClock = now
