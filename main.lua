@@ -1,4 +1,4 @@
--- VBL HUB 26 | Auto ShiftLock on spike + accurate corners + clean mobile Auto Set
+-- VBL HUB 27 | Pixel Corner + Auto Tilt (steady camera) + clean mobile Auto Set
 -- Client-side direction estimates only. No server-side strike parameters are available.
 -- Optional numeric attributes on the floor/net: PlayableWidth and PlayableLength (studs).
 -- Optional player attributes: SpikeDepthScale, SpikeWidthScale (0.25..1).
@@ -58,11 +58,12 @@ local State = {
     HaloEnabled = false,
     JumpBurstEnabled = false,
 
-    -- Auto Corner (Zero 360 Spin, Realistic VBL Court) + 1x Auto Set
+    -- Auto Corner (Zero 360 Spin, Pixel Corner & Auto Tilt) + 1x Mobile Auto Set
     AutoCornerEnabled = false,
+    AutoTiltEnabled = true,
     DemonCutNearNet = true,
     DemonCutDist = 15,
-    CornerMode = "Auto Smart",
+    CornerMode = "Pixel Corner",
 
     AutoSetEnabled = false,
     SetTriggerRange = 16,
@@ -79,7 +80,7 @@ local State = {
     FloorY = 0,
 
     -- ESP & Hitbox
-    AutoLock = true,
+    AutoLock = false,
     LandingRingEnabled = true,
     AimLineEnabled = true,
     PlayerEspEnabled = false,
@@ -1045,7 +1046,7 @@ function cfg.translate()
         if obj.Parent then obj[v[3]]=tr(v[1],v[2]) else cfg.bindings[obj]=nil end
     end
 end
-cfg.keys={"AutoCornerEnabled","AutoLock","AutoSetEnabled","AutoJumpEnabled","CornerMode","DemonCutNearNet","DemonCutDist","SetTriggerRange","HitRange","InBoundsMargin","AimLineEnabled","LandingRingEnabled","QuickButtonsEnabled","SmoothAimGuard","PlayerEspEnabled","HitboxEnabled","HitboxSize","HitboxTransparency","SafeHitboxCap","CustomSpeedEnabled","CustomJumpEnabled","WalkSpeed","JumpPower","FieldWidth","FieldLength"}
+cfg.keys={"AutoCornerEnabled","AutoTiltEnabled","AutoLock","AutoSetEnabled","AutoJumpEnabled","CornerMode","DemonCutNearNet","DemonCutDist","SetTriggerRange","HitRange","InBoundsMargin","AimLineEnabled","LandingRingEnabled","QuickButtonsEnabled","SmoothAimGuard","PlayerEspEnabled","HitboxEnabled","HitboxSize","HitboxTransparency","SafeHitboxCap","CustomSpeedEnabled","CustomJumpEnabled","WalkSpeed","JumpPower","FieldWidth","FieldLength"}
 cfg.limits={FieldWidth={6,400},FieldLength={10,600},DemonCutDist={8,28},HitRange={8,28},SetTriggerRange={8,22},InBoundsMargin={4,18},HitboxSize={4,24},HitboxTransparency={.5,1},WalkSpeed={16,45},JumpPower={50,120}}
 function cfg.finite(x) return type(x)=="number" and x==x and math.abs(x)<1e7 end
 function cfg.read()
@@ -1063,7 +1064,7 @@ function cfg.read()
         local bounds=cfg.limits[k]
         if bounds and cfg.finite(value) then State[k]=math.clamp(value,bounds[1],bounds[2])
         elseif type(State[k])=="boolean" and type(value)=="boolean" then State[k]=value
-        elseif k=="CornerMode" and table.find({"Auto Smart","Demon Cut","Line Shot","Cross Cut","Enemy Left","Enemy Right"},value) then State[k]=value end
+        elseif k=="CornerMode" and table.find({"Pixel Corner","Auto Smart","Demon Cut","Line Shot","Cross Cut","Enemy Left","Enemy Right"},value) then State[k]=value end
     end
     if type(data.tuning)=="table" then
         for id,t in pairs(data.tuning) do
@@ -1251,6 +1252,13 @@ local function getEnemyTargetsForPlayer(pos)
     pair("Deep",deep)
     pair("Mid",deep*.66)
     pair("Cut",math.min(deep*.45,7.5))
+    -- Pixel Corner: tight placement right inside the back/side lines (like the showcase video).
+    local pxMargin = 2.4
+    local pxEdge = math.max(4, hw - pxMargin)
+    local pxDeep = math.max(6, hl - pxMargin)
+    local pxCenter = State.FieldCenter + f * pxDeep
+    points.PixelLeft = pxCenter - right * pxEdge
+    points.PixelRight = pxCenter + right * pxEdge
     return points
 end
 
@@ -1307,7 +1315,9 @@ local function computeEnemyTarget(originPos)
     local nearNet = getDistanceToNetLine(originPos) <= State.DemonCutDist
     local chosen, isDemon = nil, false
 
-    if State.CornerMode == "Demon Cut" then
+    if State.CornerMode == "Pixel Corner" then
+        chosen = pickMostOpenSpot({ t.PixelLeft, t.PixelRight }, originPos)
+    elseif State.CornerMode == "Demon Cut" then
         chosen, isDemon = pickMostOpenSpot({ t.CutLeft, t.CutRight }, originPos), true
     elseif State.CornerMode == "Enemy Left" then
         chosen = t.DeepLeft
@@ -2193,7 +2203,10 @@ local setAutoCornerUI = addToggleRow(AutoPage, "Auto Corner    /    G", State.Au
     if QuickSyncers.CRN then QuickSyncers.CRN() end
     if v and not State.CourtLocked then findNearestCourtToPlayer() end
 end)
-addToggleRow(AutoPage,"Авто Shift Lock при ударе    /    выкл = свободный",State.AutoLock,function(v)
+addToggleRow(AutoPage,"Auto Tilt    •    поворот тела в угол (камера стоит)",State.AutoTiltEnabled,function(v)
+    State.AutoTiltEnabled=v
+end)
+addToggleRow(AutoPage,"Авто Shift Lock при ударе    /    выкл = свободная камера",State.AutoLock,function(v)
     State.AutoLock=v
     if not v then lock.release() end
 end)
@@ -2267,7 +2280,7 @@ do
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, -6, 0, 40); row.BackgroundColor3 = Color3.fromRGB(16, 22, 36); row.BorderSizePixel = 0; row.Parent = AutoPage
     addCorner(row, 10); addStroke(row, Color3.fromRGB(42, 58, 90), 1, 0.45)
-    local modes = { "Auto Smart", "Demon Cut", "Line Shot", "Cross Cut", "Enemy Left", "Enemy Right" }
+    local modes = { "Pixel Corner", "Auto Smart", "Demon Cut", "Line Shot", "Cross Cut", "Enemy Left", "Enemy Right" }
     local modeIdx = table.find(modes,State.CornerMode) or 1
 
     local modeBtn = Instance.new("TextButton");cfg.modeBtn=modeBtn
@@ -2827,8 +2840,15 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
             local aimOrigin = (closestBall and closestBallDist <= 22) and closestBall.Position or root.Position
             local flatDir = Vector3.new(targetPos.X - aimOrigin.X, 0, targetPos.Z - aimOrigin.Z)
             if flatDir.Magnitude > 0.5 then
-                local _, viaCam = camAim.aim(hum, root, flatDir.Unit, dt, State.SmoothAimGuard and 18 or 30, State.AutoLock)
-                if viaCam then camAimed = true else alignedThisFrame = true end
+                if State.AutoLock then
+                    -- Optional ShiftLock camera aim (only when user enables Авто Shift Lock).
+                    local _, viaCam = camAim.aim(hum, root, flatDir.Unit, dt, State.SmoothAimGuard and 18 or 30, true)
+                    if viaCam then camAimed = true else alignedThisFrame = true end
+                elseif State.AutoTiltEnabled then
+                    -- Default (like showcase video): steady camera, tilt/turn ONLY the character toward the corner.
+                    local _, viaCam = camAim.aim(hum, root, flatDir.Unit, dt, State.SmoothAimGuard and 20 or 32, false)
+                    if viaCam then camAimed = true else alignedThisFrame = true end
+                end
             end
         end
 
