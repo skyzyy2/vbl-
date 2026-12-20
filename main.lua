@@ -1,4 +1,4 @@
--- VBL NEXUS v3.4 | Exact Mobile SET Button • Ball Visual Sphere • Contact-Lead Corners & Config Save
+-- VBL NEXUS v3.5 | 1-Tap SET Calibrator • Saved Court Markings • Adjustable Ball Zone • 8-Spot Pro Corners
 -- Zero-lag event-driven ball tracker, steady-camera corner tilt, reliable mobile HUD triggers.
 
 local Players = game:GetService("Players")
@@ -70,8 +70,10 @@ local State = {
     QuickBar = true,
     BallGlow = false,
     BallSphere = false,
-    BallSphereSize = 11,
-    BallSphereTrans = 0.88,
+    BallSphereSize = 14,
+    BallSphereTrans = 0.86,
+    SavedSetX = nil,
+    SavedSetY = nil,
 
     -- Movement & Misc
     AutoJump = false,
@@ -155,23 +157,32 @@ local Runtime = {
     ShiftLockRetry = 0,
     CachedSetBtn = nil,
     CachedLockBtn = nil,
+    CapturingSetTap = false,
     WindowFocused = true,
     UIRefreshers = {},
 }
 
 ---------------------------------------------------------------------
--- Config Save & Auto-Load (Persists All Settings, Skin & Placed Court!)
+-- Config Save & Auto-Load (Persists All Settings, Skin & Placed Court + Markers!)
 ---------------------------------------------------------------------
 local SAVE_KEYS = {
     "AutoCorner", "AutoTilt", "TiltMode", "AutoShiftLock", "CornerMode",
     "DemonCutNearNet", "HitRange", "InBoundsMargin", "PixelMargin", "SmoothTurn",
     "AutoSet", "SetRange", "AimGuide", "ShowCourtBox", "LandingRing",
     "PlayerESP", "QuickBar", "BallGlow", "BallSphere", "BallSphereSize", "BallSphereTrans",
+    "SavedSetX", "SavedSetY",
     "AutoJump", "CustomSpeed", "WalkSpeed",
     "CustomJump", "JumpPower", "Headless", "KorbloxR", "KorbloxL", "Halo",
     "SelectedHat", "SelectedFaceId", "SelectedShirtId", "SelectedPantsId",
     "FieldWidth", "FieldLength", "FloorY",
 }
+
+local function vecToTable(v)
+    return v and { v.X, v.Y, v.Z } or nil
+end
+local function tableToVec(t)
+    return (type(t) == "table" and #t == 3) and Vector3.new(t[1], t[2], t[3]) or nil
+end
 
 local function saveConfigNow()
     if type(writefile) ~= "function" then return false end
@@ -180,10 +191,14 @@ local function saveConfigNow()
         payload[k] = State[k]
     end
     payload.ManualCourt = Runtime.ManualCourt
-    if Runtime.ManualCourt and State.CourtLocked then
-        payload.FieldCenter = { State.FieldCenter.X, State.FieldCenter.Y, State.FieldCenter.Z }
-        payload.FieldNormal = { State.FieldNormal.X, State.FieldNormal.Y, State.FieldNormal.Z }
+    payload.CourtLocked = State.CourtLocked
+    if State.CourtLocked then
+        payload.FieldCenter = vecToTable(State.FieldCenter)
+        payload.FieldNormal = vecToTable(State.FieldNormal)
     end
+    payload.MarkP1 = vecToTable(Runtime.MarkP1)
+    payload.MarkP2 = vecToTable(Runtime.MarkP2)
+    payload.MarkP3 = vecToTable(Runtime.MarkP3)
     if State.SelectedSkinColor then
         payload.SkinRGB = { State.SelectedSkinColor.R, State.SelectedSkinColor.G, State.SelectedSkinColor.B }
     end
@@ -198,7 +213,7 @@ end
 local function scheduleSaveConfig()
     if saveTimerPending or type(writefile) ~= "function" then return end
     saveTimerPending = true
-    task.delay(0.4, function()
+    task.delay(0.35, function()
         saveTimerPending = false
         saveConfigNow()
     end)
@@ -223,9 +238,14 @@ local function loadConfigNow()
     if type(data.CustomAccessoryIds) == "table" then
         State.CustomAccessoryIds = data.CustomAccessoryIds
     end
-    if data.ManualCourt and type(data.FieldCenter) == "table" and type(data.FieldNormal) == "table" then
-        State.FieldCenter = Vector3.new(data.FieldCenter[1], data.FieldCenter[2], data.FieldCenter[3])
-        local n = Vector3.new(data.FieldNormal[1], 0, data.FieldNormal[3])
+    Runtime.MarkP1 = tableToVec(data.MarkP1)
+    Runtime.MarkP2 = tableToVec(data.MarkP2)
+    Runtime.MarkP3 = tableToVec(data.MarkP3)
+    local fc = tableToVec(data.FieldCenter)
+    local fn = tableToVec(data.FieldNormal)
+    if (data.ManualCourt or data.CourtLocked) and fc and fn then
+        State.FieldCenter = fc
+        local n = Vector3.new(fn.X, 0, fn.Z)
         if n.Magnitude > 0.05 then State.FieldNormal = n.Unit end
         Runtime.ManualCourt = true
         State.CourtLocked = true
@@ -524,85 +544,82 @@ local function findHudButton(keywords, excludes)
 end
 
 local touchSeq = 700
-local function fireButtonOnce(btn)
-    if not btn or not btn.Parent then return false end
-    local sg = btn:FindFirstAncestorOfClass("ScreenGui")
-    local inset = (sg and not sg.IgnoreGuiInset) and GuiService:GetGuiInset() or Vector2.zero
-    local pos = btn.AbsolutePosition + btn.AbsoluteSize * 0.5 + inset
+local function tapScreenCoords(screenX, screenY)
+    if not VirtualInputManager then return false end
+    local okAny = false
+    if UserInputService.TouchEnabled then
+        touchSeq = (touchSeq % 900) + 700
+        local tid = touchSeq
+        if pcall(function()
+            VirtualInputManager:SendTouchEvent(tid, 0, screenX, screenY)
+            task.delay(0.045, function()
+                pcall(function() VirtualInputManager:SendTouchEvent(tid, 2, screenX, screenY) end)
+            end)
+        end) then okAny = true end
+    end
+    if pcall(function()
+        VirtualInputManager:SendMouseButtonEvent(screenX, screenY, 0, true, game, 0)
+        task.delay(0.045, function()
+            pcall(function() VirtualInputManager:SendMouseButtonEvent(screenX, screenY, 0, false, game, 0) end)
+        end)
+    end) then okAny = true end
+    return okAny
+end
 
-    -- Path 1 FIRST: Direct Lua signal invocation via getconnections / firesignal (works 100% regardless of GuiInset!)
+local function fireGuiSignalsOnly(btn)
+    if not btn or not btn.Parent then return false end
+    local fired = false
+    local candidates = { btn }
+    if btn.Parent and btn.Parent:IsA("GuiObject") then table.insert(candidates, btn.Parent) end
+    if btn.Parent and btn.Parent.Parent and btn.Parent.Parent:IsA("GuiObject") then table.insert(candidates, btn.Parent.Parent) end
+    local childBtn = (not btn:IsA("GuiButton")) and btn:FindFirstChildWhichIsA("GuiButton", true) or nil
+    if childBtn then table.insert(candidates, 1, childBtn) end
+
     if type(getconnections) == "function" then
-        local function fireSig(sig, ...)
+        local function fireSig(sig)
             if not sig then return false end
             local ok, conns = pcall(getconnections, sig)
             if ok and type(conns) == "table" and #conns > 0 then
-                if select("#", ...) == 0 and type(firesignal) == "function" and pcall(firesignal, sig) then
-                    return true
-                end
+                if type(firesignal) == "function" and pcall(firesignal, sig) then return true end
                 local any = false
                 for _, c in ipairs(conns) do
-                    local args = { ... }
-                    if pcall(function() c:Fire(table.unpack(args)) end) then any = true end
+                    if pcall(function() c:Fire() end) then any = true end
                 end
-                if any then return true end
+                return any
             end
             return false
         end
-        local targets = { btn }
-        if btn.Parent and btn.Parent:IsA("GuiObject") then table.insert(targets, btn.Parent) end
-        for _, obj in ipairs(targets) do
+        for _, obj in ipairs(candidates) do
             if obj:IsA("GuiButton") then
-                if fireSig(obj.Activated) then return true end
-                if fireSig(obj.MouseButton1Click) then return true end
+                if fireSig(obj.Activated) then fired = true; break end
+                if fireSig(obj.MouseButton1Click) then fired = true; break end
                 if fireSig(obj.MouseButton1Down) then
-                    task.delay(0.04, function()
+                    task.delay(0.045, function()
                         if obj and obj.Parent then fireSig(obj.MouseButton1Up) end
                     end)
-                    return true
+                    fired = true; break
                 end
-            end
-            if fireSig(obj.TouchTap) then return true end
-            local fakeTouch = {
-                UserInputType = Enum.UserInputType.Touch,
-                UserInputState = Enum.UserInputState.Begin,
-                KeyCode = Enum.KeyCode.Unknown,
-                Position = Vector3.new(pos.X, pos.Y, 0),
-                Delta = Vector3.zero,
-            }
-            if fireSig(obj.InputBegan, fakeTouch) then
-                task.delay(0.04, function()
-                    if obj and obj.Parent then
-                        fakeTouch.UserInputState = Enum.UserInputState.End
-                        fireSig(obj.InputEnded, fakeTouch)
-                    end
-                end)
-                return true
+                if fireSig(obj.TouchTap) then fired = true; break end
             end
         end
-    elseif type(firesignal) == "function" and btn:IsA("GuiButton") then
-        if pcall(firesignal, btn.Activated) then return true end
+    elseif type(firesignal) == "function" then
+        for _, obj in ipairs(candidates) do
+            if obj:IsA("GuiButton") and pcall(firesignal, obj.Activated) then
+                fired = true; break
+            end
+        end
     end
+    return fired
+end
 
-    -- Path 2: Native C++ Touch + Mouse click at exact button center (for UIS/ContextActionService listeners)
-    if VirtualInputManager then
-        if UserInputService.TouchEnabled then
-            touchSeq = (touchSeq % 900) + 700
-            local tid = touchSeq
-            pcall(function()
-                VirtualInputManager:SendTouchEvent(tid, 0, pos.X, pos.Y)
-                task.delay(0.045, function()
-                    pcall(function() VirtualInputManager:SendTouchEvent(tid, 2, pos.X, pos.Y) end)
-                end)
-            end)
-        end
-        return pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
-            task.delay(0.045, function()
-                pcall(function() VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0) end)
-            end)
-        end)
-    end
-    return false
+local function fireButtonOnce(btn)
+    if not btn or not btn.Parent then return false end
+    -- Roblox AbsolutePosition is ALWAYS relative to the top-bar inset viewport (even when IgnoreGuiInset == true)!
+    local inset = GuiService:GetGuiInset()
+    local center = btn.AbsolutePosition + btn.AbsoluteSize * 0.5 + inset
+    local sigOk = fireGuiSignalsOnly(btn)
+    if sigOk then return true end
+    return tapScreenCoords(center.X, center.Y)
 end
 
 local function findMobileSetBtn()
@@ -701,16 +718,33 @@ local function isGroundedForSet(hum, root, now)
     return (now - Runtime.GroundSince) >= 0.02
 end
 
--- Real VBL ground SET: Mobile SET button on Touch; Right Mouse Button (RMB) on PC (Q is Bump!).
+-- Real VBL ground SET: Calibrated tap / Mobile SET button on Touch; Right Mouse Button (RMB) on PC.
 local function triggerSetOnce(hum, root)
     if not isGroundedForSet(hum, root, os.clock()) or UserInputService:GetFocusedTextBox() then
         return false
     end
+    -- 1. If user manually picked their SET button position ("Указать SET"), fire GUI objects at that point + tap!
+    if State.SavedSetX and State.SavedSetY then
+        local inset = GuiService:GetGuiInset()
+        local okObjs, objs = pcall(function()
+            return PlayerGui:GetGuiObjectsAtPosition(State.SavedSetX - inset.X, State.SavedSetY - inset.Y)
+        end)
+        if okObjs and type(objs) == "table" then
+            for _, g in ipairs(objs) do
+                if g and not g:IsDescendantOf(ScreenGui) and fireGuiSignalsOnly(g) then
+                    return true
+                end
+            end
+        end
+        return tapScreenCoords(State.SavedSetX, State.SavedSetY)
+    end
+    -- 2. Mobile automatic SET button discovery
     if UserInputService.TouchEnabled then
         local btn = findMobileSetBtn()
         if btn then return fireButtonOnce(btn) end
         return false
     end
+    -- 3. PC Right Mouse Button (RMB)
     if VirtualInputManager then
         local cam = workspace.CurrentCamera
         local vp = cam and cam.ViewportSize or Vector2.new(960, 540)
@@ -953,24 +987,27 @@ local function computeCornerTarget(originPos, advanceCycle)
     local pts = {
         PixelLeft  = { pos = spot(pxDeep, -pxEdge), name = "Дальн. Лево",  side = -1, short = false },
         PixelRight = { pos = spot(pxDeep,  pxEdge), name = "Дальн. Право", side =  1, short = false },
+        DeepSeam   = { pos = spot(pxDeep,       0), name = "Задний Центр", side =  0, short = false },
         DeepLeft   = { pos = spot(deep,   -edge),   name = "Угол Лево",    side = -1, short = false },
         DeepRight  = { pos = spot(deep,    edge),   name = "Угол Право",   side =  1, short = false },
-        MidLeft    = { pos = spot(deep * 0.62, -edge), name = "Центр Лево",  side = -1, short = false },
-        MidRight   = { pos = spot(deep * 0.62,  edge), name = "Центр Право", side =  1, short = false },
-        CutLeft    = { pos = spot(math.min(deep * 0.40, 10), -pxEdge * 0.94), name = "Коротк. Лево",  side = -1, short = true },
-        CutRight   = { pos = spot(math.min(deep * 0.40, 10),  pxEdge * 0.94), name = "Коротк. Право", side =  1, short = true },
+        MidLeft    = { pos = spot(pxDeep * 0.58, -pxEdge), name = "Линия Лево",  side = -1, short = false },
+        MidRight   = { pos = spot(pxDeep * 0.58,  pxEdge), name = "Линия Право", side =  1, short = false },
+        CutLeft    = { pos = spot(math.min(deep * 0.36, 9.0), -pxEdge * 0.96), name = "Срезка Лево",  side = -1, short = true },
+        CutRight   = { pos = spot(math.min(deep * 0.36, 9.0),  pxEdge * 0.96), name = "Срезка Право", side =  1, short = true },
+        ShortTip   = { pos = spot(math.min(deep * 0.32, 7.8),  0),             name = "Сброс за блок",side =  0, short = true },
     }
 
-    -- Collect actual enemy roots + projected movement velocity (+0.35s) on the opponent's half
+    -- Collect actual enemy roots + projected movement velocity (+0.38s) on the opponent's half
     local enemies = {}
     for _, r in pairs(Runtime.PlayerRoots) do
         if r and r.Parent and isWithinCourt(r.Position, 16) then
             local eSide = (r.Position - State.FieldCenter):Dot(f)
             if eSide > 0.5 then
                 local vel = r.AssemblyLinearVelocity
-                local drift = Vector3.new(vel.X, 0, vel.Z) * 0.35
-                if drift.Magnitude > 8 then drift = drift.Unit * 8 end
-                table.insert(enemies, { pos = r.Position, proj = r.Position + drift, netDist = eSide })
+                local flatVel = Vector3.new(vel.X, 0, vel.Z)
+                local drift = flatVel * 0.38
+                if drift.Magnitude > 9 then drift = drift.Unit * 9 end
+                table.insert(enemies, { pos = r.Position, proj = r.Position + drift, vel = flatVel, netDist = eSide })
             end
         end
     end
@@ -986,61 +1023,70 @@ local function computeCornerTarget(originPos, advanceCycle)
             return list[Runtime.MixIndex]
         end
 
-        -- Pro unreturnable scoring: far from projected defender + clear of net blockers + anti-repeat variety!
+        -- Pro 8-zone scoring: defender wrong-footing + net blocker evasion + depth gap reading!
         local best, bestScore = list[1], -math.huge
+        local avgDepth = 0
+        for _, e in ipairs(enemies) do avgDepth += e.netDist end
+        avgDepth = avgDepth / #enemies
+
         for _, entry in ipairs(list) do
             local p = entry.pos
             local ray = Vector3.new(p.X - originPos.X, 0, p.Z - originPos.Z)
             local rayLen = math.max(ray.Magnitude, 0.1)
             local rayUnit = ray / rayLen
-            local minProjDist = math.huge
+            local minReachDist = math.huge
             local minLaneDist = 30
             local blockerPenalty = 0
 
             for _, e in ipairs(enemies) do
-                -- Distance from where defender WILL be in 0.35s to the landing spot
-                local dProj = Vector3.new(e.proj.X - p.X, 0, e.proj.Z - p.Z).Magnitude
-                local dNow  = Vector3.new(e.pos.X - p.X, 0, e.pos.Z - p.Z).Magnitude
-                local effD  = math.min(dProj, dNow + 3)
-                if effD < minProjDist then minProjDist = effD end
+                local toSpot = Vector3.new(p.X - e.pos.X, 0, p.Z - e.pos.Z)
+                local dNow = toSpot.Magnitude
+                local dProj = Vector3.new(p.X - e.proj.X, 0, p.Z - e.proj.Z).Magnitude
+                -- Wrong-footing bonus: if defender is running AWAY from this spot, add turn-around distance!
+                local wrongFoot = 0
+                if e.vel.Magnitude > 3 and dNow > 0.5 then
+                    local align = e.vel.Unit:Dot(toSpot / dNow)
+                    if align < -0.15 then wrongFoot = (-align) * 5.2 end
+                end
+                local effReach = math.min(dProj, dNow + 3.5) + wrongFoot
+                if effReach < minReachDist then minReachDist = effReach end
 
-                -- Distance of enemy to our strike ray (avoid hitting straight into net blockers!)
+                -- Avoid hitting straight through a front-row blocker!
                 local toE = Vector3.new(e.pos.X - originPos.X, 0, e.pos.Z - originPos.Z)
                 local frac = math.clamp(toE:Dot(rayUnit) / rayLen, 0, 1)
                 local perp = (toE - rayUnit * (frac * rayLen)).Magnitude
                 if perp < minLaneDist then minLaneDist = perp end
-                if e.netDist <= 10 and frac > 0.05 and frac < 0.55 and perp < 5.5 then
-                    blockerPenalty += (6.0 - perp) * 4.5
+                if e.netDist <= 10.5 and frac > 0.05 and frac < 0.58 and perp < 6.0 then
+                    blockerPenalty += (6.5 - perp) * 5.0
                 end
             end
 
-            local variety = (entry.side ~= Runtime.LastCornerSide) and 4.5 or 0
-            local avgDepth = 0
-            for _, e in ipairs(enemies) do avgDepth += e.netDist end
-            avgDepth = (#enemies > 0) and (avgDepth / #enemies) or (hl * 0.5)
+            local variety = (entry.side ~= 0 and entry.side ~= Runtime.LastCornerSide) and 4.5 or 2.0
             local depthBonus = 0
-            if entry.short and math.abs(mySide) <= 15 and avgDepth > (hl * 0.52) then
+            if entry.short and math.abs(mySide) <= 15 and avgDepth > (hl * 0.50) then
+                depthBonus = 7.0
+            elseif (not entry.short) and avgDepth < (hl * 0.45) then
                 depthBonus = 6.5
-            elseif (not entry.short) and avgDepth < (hl * 0.44) then
-                depthBonus = 6.0
             end
-            local score = minProjDist * 1.35 + minLaneDist * 0.85 + variety + depthBonus - blockerPenalty
+            local score = minReachDist * 1.4 + minLaneDist * 0.85 + variety + depthBonus - blockerPenalty
             if score > bestScore then
                 bestScore = score
                 best = entry
             end
         end
-        if advanceCycle then Runtime.LastCornerSide = best.side end
+        if advanceCycle and best.side ~= 0 then Runtime.LastCornerSide = best.side end
         return best
     end
 
     local mode = State.CornerMode
     local chosen
     if mode == "Pixel Mix" then
-        local list = { pts.PixelLeft, pts.PixelRight, pts.MidLeft, pts.MidRight }
-        if State.DemonCutNearNet and math.abs(mySide) <= 16 then
+        local list = { pts.PixelLeft, pts.PixelRight, pts.MidLeft, pts.MidRight, pts.DeepSeam }
+        -- Only use sharp short drops when spiking within 18 studs of net so backrow hits never clip the net!
+        if State.DemonCutNearNet and math.abs(mySide) <= 18 then
             table.insert(list, pts.CutRight)
             table.insert(list, pts.CutLeft)
+            table.insert(list, pts.ShortTip)
         end
         chosen = pickBest(list)
     elseif mode == "Pixel Corner" then
@@ -1419,22 +1465,26 @@ applyBallVisuals = function(ballPart)
     local old = ballPart:FindFirstChild("VBLNexusBallFX")
     if old then old:Destroy() end
     local oldSph = ballPart:FindFirstChild("VBLNexusBallSphere")
-    if oldSph then oldSph:Destroy() end
     if State.BallSphere then
-        local sz = math.clamp(State.BallSphereSize, 4, 22)
-        local sph = Instance.new("Part")
-        sph.Name = "VBLNexusBallSphere"
-        sph.Shape = Enum.PartType.Ball
+        local sz = math.clamp(State.BallSphereSize, 4, 45)
+        local sph = oldSph
+        if not sph then
+            sph = Instance.new("Part")
+            sph.Name = "VBLNexusBallSphere"
+            sph.Shape = Enum.PartType.Ball
+            sph.Color = Color3.fromRGB(0, 235, 165)
+            sph.Material = Enum.Material.ForceField
+            sph.CastShadow = false; sph.CanCollide = false; sph.CanTouch = true; sph.CanQuery = true
+            sph.Anchored = false; sph.Massless = true
+            sph.CFrame = ballPart.CFrame
+            local w = Instance.new("WeldConstraint"); w.Part0 = ballPart; w.Part1 = sph; w.Parent = sph
+            sph.Parent = ballPart
+            trackInst(sph)
+        end
         sph.Size = Vector3.new(sz, sz, sz)
-        sph.Color = Color3.fromRGB(0, 235, 165)
-        sph.Material = Enum.Material.ForceField
-        sph.Transparency = math.clamp(State.BallSphereTrans, 0.5, 0.98)
-        sph.CastShadow = false; sph.CanCollide = false; sph.CanTouch = false; sph.CanQuery = false
-        sph.Anchored = false; sph.Massless = true
-        sph.CFrame = ballPart.CFrame
-        local w = Instance.new("WeldConstraint"); w.Part0 = ballPart; w.Part1 = sph; w.Parent = sph
-        sph.Parent = ballPart
-        trackInst(sph)
+        sph.Transparency = math.clamp(State.BallSphereTrans, 0.45, 0.99)
+    elseif oldSph then
+        oldSph:Destroy()
     end
     if State.BallGlow then
         local hl = Instance.new("Highlight")
@@ -1882,7 +1932,7 @@ TitleLbl.Font = Enum.Font.GothamBlack
 TitleLbl.TextSize = 15
 TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
 TitleLbl.TextColor3 = Theme.Text
-TitleLbl.Text = "VBL NEXUS  <font color=\"#00EB9B\">v3.4</font>"
+TitleLbl.Text = "VBL NEXUS  <font color=\"#00EB9B\">v3.5</font>"
 TitleLbl.RichText = true
 TitleLbl.Parent = Header
 
@@ -2174,7 +2224,7 @@ addButtonRow(TabCombat, {
     },
 })
 
--- 3-Point Exact POLE / OUT Boundary Placer
+-- 3-Point Exact POLE / OUT Boundary Placer (Always saves to config!)
 addButtonRow(TabCombat, {
     {
         Text = "1. Сетка край A",
@@ -2183,9 +2233,9 @@ addButtonRow(TabCombat, {
         OnClick = function(btn)
             local p = getMyFloorPos()
             if p then
-                Runtime.MarkP1 = p; Runtime.CourtFlashUntil = os.clock() + 15
+                Runtime.MarkP1 = p; Runtime.ManualCourt = true; Runtime.CourtFlashUntil = os.clock() + 15
                 btn.Text = "1. Край A ✓"
-                if Runtime.MarkP2 then apply3PointCourt() end
+                if Runtime.MarkP2 then apply3PointCourt() else saveConfigNow() end
             end
         end,
     },
@@ -2196,9 +2246,9 @@ addButtonRow(TabCombat, {
         OnClick = function(btn)
             local p = getMyFloorPos()
             if p then
-                Runtime.MarkP2 = p; Runtime.CourtFlashUntil = os.clock() + 15
+                Runtime.MarkP2 = p; Runtime.ManualCourt = true; Runtime.CourtFlashUntil = os.clock() + 15
                 btn.Text = "2. Край B ✓"
-                if Runtime.MarkP1 then apply3PointCourt() end
+                if Runtime.MarkP1 then apply3PointCourt() else saveConfigNow() end
             end
         end,
     },
@@ -2209,7 +2259,7 @@ addButtonRow(TabCombat, {
         OnClick = function(btn)
             local p = getMyFloorPos()
             if p then
-                Runtime.MarkP3 = p; Runtime.CourtFlashUntil = os.clock() + 15
+                Runtime.MarkP3 = p; Runtime.ManualCourt = true; Runtime.CourtFlashUntil = os.clock() + 15
                 btn.Text = "3. АУТ ✓"
                 if Runtime.MarkP1 and Runtime.MarkP2 then
                     apply3PointCourt()
@@ -2219,6 +2269,7 @@ addButtonRow(TabCombat, {
                         State.FieldLength = math.clamp(math.floor(hl * 2 + 0.5), 24, 240)
                         State.ShowCourtBox = true
                     end
+                    saveConfigNow()
                 end
                 for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
             end
@@ -2231,27 +2282,77 @@ addButtonRow(TabCombat, {
         Text = "Сетка (я тут)",
         Color = Theme.AccentDim,
         TextColor = Theme.Accent,
-        OnClick = function() Runtime.MarkP1 = nil; Runtime.MarkP2 = nil; Runtime.MarkP3 = nil; setCourtManualHere() end,
+        OnClick = function() Runtime.MarkP1 = nil; Runtime.MarkP2 = nil; Runtime.MarkP3 = nil; setCourtManualHere(); saveConfigNow() end,
     },
     {
         Text = "Авто-поле",
-        OnClick = function() Runtime.ManualCourt = false; Runtime.MarkP1 = nil; Runtime.MarkP2 = nil; Runtime.MarkP3 = nil; detectCourt(true); Runtime.CourtFlashUntil = os.clock() + 5.0 end,
+        OnClick = function() Runtime.ManualCourt = false; Runtime.MarkP1 = nil; Runtime.MarkP2 = nil; Runtime.MarkP3 = nil; detectCourt(true); Runtime.CourtFlashUntil = os.clock() + 5.0; saveConfigNow() end,
     },
     {
         Text = "Повернуть 90°",
         OnClick = function()
             State.FieldNormal = Vector3.new(-State.FieldNormal.Z, 0, State.FieldNormal.X).Unit
+            Runtime.ManualCourt = true; State.CourtLocked = true
             Runtime.LockedCorner = nil
             Runtime.CourtFlashUntil = os.clock() + 5.0
+            saveConfigNow()
         end,
     },
 })
 
 addButtonRow(TabCombat, {
-    { Text = "Ш −", OnClick = function() State.FieldWidth = math.max(20, State.FieldWidth - 2); Runtime.CourtFlashUntil = os.clock() + 5; scheduleSaveConfig() end },
-    { Text = "Ш +", OnClick = function() State.FieldWidth = math.min(100, State.FieldWidth + 2); Runtime.CourtFlashUntil = os.clock() + 5; scheduleSaveConfig() end },
-    { Text = "Д −", OnClick = function() State.FieldLength = math.max(36, State.FieldLength - 4); Runtime.CourtFlashUntil = os.clock() + 5; scheduleSaveConfig() end },
-    { Text = "Д +", OnClick = function() State.FieldLength = math.min(160, State.FieldLength + 4); Runtime.CourtFlashUntil = os.clock() + 5; scheduleSaveConfig() end },
+    { Text = "Ш −", OnClick = function() State.FieldWidth = math.max(20, State.FieldWidth - 2); Runtime.ManualCourt = true; State.CourtLocked = true; Runtime.CourtFlashUntil = os.clock() + 5; saveConfigNow() end },
+    { Text = "Ш +", OnClick = function() State.FieldWidth = math.min(100, State.FieldWidth + 2); Runtime.ManualCourt = true; State.CourtLocked = true; Runtime.CourtFlashUntil = os.clock() + 5; saveConfigNow() end },
+    { Text = "Д −", OnClick = function() State.FieldLength = math.max(36, State.FieldLength - 4); Runtime.ManualCourt = true; State.CourtLocked = true; Runtime.CourtFlashUntil = os.clock() + 5; saveConfigNow() end },
+    { Text = "Д +", OnClick = function() State.FieldLength = math.min(160, State.FieldLength + 4); Runtime.ManualCourt = true; State.CourtLocked = true; Runtime.CourtFlashUntil = os.clock() + 5; saveConfigNow() end },
+})
+
+-- 1-Tap SET Button Picker Banner + Test SET Row
+local PickBanner = Instance.new("TextLabel")
+PickBanner.Size = UDim2.fromOffset(320, 40)
+PickBanner.AnchorPoint = Vector2.new(0.5, 0)
+PickBanner.Position = UDim2.new(0.5, 0, 0, 56)
+PickBanner.BackgroundColor3 = Theme.Accent
+PickBanner.Font = Enum.Font.GothamBlack; PickBanner.TextSize = 13
+PickBanner.TextColor3 = Theme.BG
+PickBanner.Text = "НАЖМИ ПАЛЬЦЕМ НА КНОПКУ SET В ИГРЕ!"
+PickBanner.Visible = false
+PickBanner.Parent = ScreenGui
+round(PickBanner, 12)
+
+addButtonRow(TabCombat, {
+    {
+        Text = (State.SavedSetX and "Указать SET (✓)" or "Указать кнопку SET"),
+        Color = Theme.AccentDim,
+        TextColor = Theme.Accent,
+        OnClick = function(btn)
+            if Runtime.CapturingSetTap then return end
+            Runtime.CapturingSetTap = true
+            setMenuVisible(false)
+            PickBanner.Visible = true
+            local conn
+            conn = UserInputService.InputBegan:Connect(function(inp)
+                if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
+                    conn:Disconnect()
+                    local inset = GuiService:GetGuiInset()
+                    State.SavedSetX = inp.Position.X + inset.X
+                    State.SavedSetY = inp.Position.Y + inset.Y
+                    Runtime.CapturingSetTap = false
+                    PickBanner.Visible = false
+                    btn.Text = "Указать SET (✓)"
+                    saveConfigNow()
+                    task.delay(0.15, function() setMenuVisible(true) end)
+                end
+            end)
+        end,
+    },
+    {
+        Text = "Сброс кнопки SET",
+        OnClick = function()
+            State.SavedSetX = nil; State.SavedSetY = nil; Runtime.CachedSetBtn = nil
+            saveConfigNow()
+        end,
+    },
     {
         Text = "Тест SET",
         Color = Theme.CardHover,
@@ -2260,7 +2361,7 @@ addButtonRow(TabCombat, {
             local ch = LocalPlayer.Character
             local rt = ch and ch:FindFirstChild("HumanoidRootPart")
             local hm = ch and ch:FindFirstChildOfClass("Humanoid")
-            local foundBtn = UserInputService.TouchEnabled and findMobileSetBtn() or nil
+            local foundBtn = (not State.SavedSetX) and UserInputService.TouchEnabled and findMobileSetBtn() or nil
             if foundBtn then
                 pcall(function()
                     local hl = Instance.new("UIStroke")
@@ -2269,7 +2370,7 @@ addButtonRow(TabCombat, {
                 end)
             end
             local ok = (hm and rt) and triggerSetOnce(hm, rt) or false
-            btn.Text = ok and (foundBtn and ("SET:" .. string.sub(foundBtn.Name, 1, 6)) or "SET ✓") or "SET ✕"
+            btn.Text = ok and (State.SavedSetX and "Тап SET ✓" or (foundBtn and ("SET:" .. string.sub(foundBtn.Name, 1, 6)) or "SET ✓")) or "SET ✕"
             task.delay(1.5, function() if btn and btn.Parent then btn.Text = "Тест SET" end end)
         end,
     },
@@ -2327,19 +2428,49 @@ addToggle(TabESP, "Подсветка мяча (Neon Glow)", "Выделяет �
         State.BallGlow = v
         for _, part in pairs(Runtime.ActiveBalls) do applyBallVisuals(part) end
     end)
-addToggle(TabESP, "Зона мяча (3D сфера)", "Визуальная сфера радиуса вокруг мяча",
+addToggle(TabESP, "Хитбокс / Зона мяча", "Расширенная сфера вокруг мяча (больше / меньше)",
     function() return State.BallSphere end,
     function(v)
         State.BallSphere = v
         for _, part in pairs(Runtime.ActiveBalls) do applyBallVisuals(part) end
     end)
-addSlider(TabESP, "Размер сферы мяча", 4, 22, 1,
+addButtonRow(TabESP, {
+    {
+        Text = "Размер −2",
+        OnClick = function()
+            State.BallSphereSize = math.clamp(State.BallSphereSize - 2, 4, 45)
+            State.BallSphere = true
+            for _, part in pairs(Runtime.ActiveBalls) do applyBallVisuals(part) end
+            for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
+        end,
+    },
+    {
+        Text = "Размер +2",
+        Color = Theme.AccentDim,
+        TextColor = Theme.Accent,
+        OnClick = function()
+            State.BallSphereSize = math.clamp(State.BallSphereSize + 2, 4, 45)
+            State.BallSphere = true
+            for _, part in pairs(Runtime.ActiveBalls) do applyBallVisuals(part) end
+            for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
+        end,
+    },
+    {
+        Text = "Сброс (12)",
+        OnClick = function()
+            State.BallSphereSize = 12
+            for _, part in pairs(Runtime.ActiveBalls) do applyBallVisuals(part) end
+            for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
+        end,
+    },
+})
+addSlider(TabESP, "Размер зоны мяча (4 – 45)", 4, 45, 1,
     function() return State.BallSphereSize end,
     function(v)
         State.BallSphereSize = v
         for _, part in pairs(Runtime.ActiveBalls) do applyBallVisuals(part) end
     end)
-addSlider(TabESP, "Прозрачность сферы", 0.5, 0.98, 0.02,
+addSlider(TabESP, "Прозрачность сферы", 0.45, 0.99, 0.02,
     function() return State.BallSphereTrans end,
     function(v)
         State.BallSphereTrans = v
@@ -2787,9 +2918,8 @@ trackConn(RunService.Heartbeat:Connect(function()
         Runtime.LastHudUpdate = now
         if Runtime.MenuOpen then
             fitScale()
-            local setStatus = UserInputService.TouchEnabled
-                and (findMobileSetBtn() and "Кнопка SET ✓" or "SET не найдена")
-                or "ПКМ (RMB)"
+            local setStatus = (State.SavedSetX and "Привязан тапом ✓")
+                or (UserInputService.TouchEnabled and (findMobileSetBtn() and "Кнопка SET ✓" or "Жми 'Указать SET'") or "ПКМ (RMB)")
             local ballTxt = ball and string.format("Мяч: %d ст", math.floor(ballDist + 0.5)) or "Нет мяча"
             if Runtime.LastLandingOut == true then
                 StatusBadge.Text = "● АУТ!  •  " .. ballTxt
