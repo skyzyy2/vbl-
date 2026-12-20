@@ -1,4 +1,4 @@
--- VBL NEXUS v3.1 | Multi-Corner Pixel Mix • Real Auto Tilt • Mobile Touch Auto Set • 3D Court Box
+-- VBL NEXUS v3.2 | 3-Point In/Out Court Marker • Real 3D Korblox & Skin Catalog • Pixel Mix & Tilt
 -- Zero-lag event-driven ball tracker, steady-camera corner tilt, reliable mobile HUD triggers.
 
 local Players = game:GetService("Players")
@@ -88,7 +88,14 @@ local State = {
     SelectedBallSkin = nil,
     Headless = false,
     KorbloxR = false,
+    KorbloxL = false,
     Halo = false,
+    SelectedHat = nil,      -- "Valkyrie" | "VioletValk" | "Dominus" | nil
+    SelectedFaceId = nil,   -- number | nil
+    SelectedShirtId = nil,  -- number | nil
+    SelectedPantsId = nil,  -- number | nil
+    SelectedSkinColor = nil,-- Color3 | nil
+    CustomAccessoryIds = {},
 
     -- Keybinds (PC)
     ToggleKey = Enum.KeyCode.RightShift,
@@ -123,6 +130,10 @@ local Runtime = {
     LastCornerSide = -1,
     MixIndex = 0,
     CourtFlashUntil = 0,
+    MarkP1 = nil,
+    MarkP2 = nil,
+    MarkP3 = nil,
+    LastLandingOut = nil,
     SpikeHoldUntil = 0,
     JumpBlockUntil = 0,
     GroundSince = nil,
@@ -985,49 +996,248 @@ do
 end
 
 ---------------------------------------------------------------------
--- Visuals: Avatar, Ball Glow/Skin, Game Scanner & Score FX
+-- Visuals: Real 3D Korblox (R15 & R6), Avatar Skin Catalog, Custom ID Loader, Ball & Score FX
 ---------------------------------------------------------------------
+local HatPresets = {
+    Valkyrie   = { Mesh = "rbxassetid://1365696",  Tex = "rbxassetid://1365693",    Scale = Vector3.new(1.05, 1.05, 1.05), Offset = CFrame.new(0, 0.35, 0) },
+    VioletValk = { Mesh = "rbxassetid://1365696",  Tex = "rbxassetid://1402325409", Scale = Vector3.new(1.05, 1.05, 1.05), Offset = CFrame.new(0, 0.35, 0) },
+    Dominus    = { Mesh = "rbxassetid://21057410", Tex = "rbxassetid://21057378",   Scale = Vector3.new(1.08, 1.08, 1.08), Offset = CFrame.new(0, 0.15, 0.05) },
+}
+
+local function saveOrigProp(inst, prop)
+    if not inst then return end
+    Runtime.OrigAvatar[inst] = Runtime.OrigAvatar[inst] or {}
+    if Runtime.OrigAvatar[inst][prop] == nil then
+        Runtime.OrigAvatar[inst][prop] = inst[prop]
+    end
+end
+
 local function clearAvatarVisuals()
     for _, inst in ipairs(Runtime.ActiveVisuals.Avatar) do
         if inst and inst.Parent then pcall(function() inst:Destroy() end) end
     end
     Runtime.ActiveVisuals.Avatar = {}
-    for part, orig in pairs(Runtime.OrigAvatar) do
-        if part and part.Parent then
-            pcall(function()
-                if orig.Transparency ~= nil then part.Transparency = orig.Transparency end
-            end)
+    for inst, props in pairs(Runtime.OrigAvatar) do
+        if inst and inst.Parent then
+            for k, v in pairs(props) do
+                pcall(function() inst[k] = v end)
+            end
         end
     end
     Runtime.OrigAvatar = {}
+end
+
+local function attachRealKorbloxLeg(char, sidePrefix)
+    -- R15 uses RightUpperLeg/RightLowerLeg/RightFoot; R6 uses "Right Leg"
+    local upper = char:FindFirstChild(sidePrefix .. "UpperLeg")
+    local lower = char:FindFirstChild(sidePrefix .. "LowerLeg")
+    local foot  = char:FindFirstChild(sidePrefix .. "Foot")
+    local r6Leg = char:FindFirstChild(sidePrefix .. " Leg")
+    local anchorPart = upper or r6Leg
+    if not anchorPart or not anchorPart:IsA("BasePart") then return end
+
+    for _, p in ipairs({ upper, lower, foot, r6Leg }) do
+        if p and p:IsA("BasePart") then
+            saveOrigProp(p, "Transparency")
+            p.Transparency = 1
+        end
+    end
+
+    -- Weld genuine Roblox Korblox Deathspeaker spiky bone mesh onto the leg!
+    local kPart = Instance.new("Part")
+    kPart.Name = "VBLNexusKorblox_" .. sidePrefix
+    kPart.Size = Vector3.new(1, 1, 1)
+    kPart.Color = Color3.fromRGB(35, 45, 72)
+    kPart.Material = Enum.Material.SmoothPlastic
+    kPart.CanCollide = false; kPart.CanTouch = false; kPart.CanQuery = false; kPart.Massless = true
+    local mesh = Instance.new("SpecialMesh")
+    mesh.MeshType = Enum.MeshType.FileMesh
+    if upper then
+        mesh.MeshId = "rbxassetid://902942096"
+        mesh.TextureId = "rbxassetid://902843398"
+        mesh.Scale = (sidePrefix == "Left") and Vector3.new(-1, 1, 1) or Vector3.new(1, 1, 1)
+        kPart.CFrame = anchorPart.CFrame * CFrame.new(0, -0.18, 0)
+    else
+        mesh.MeshId = "rbxassetid://101851696"
+        mesh.TextureId = "rbxassetid://902843398"
+        mesh.Scale = (sidePrefix == "Left") and Vector3.new(-1, 1, 1) or Vector3.new(1, 1, 1)
+        kPart.CFrame = anchorPart.CFrame * CFrame.new(0, 0.35, 0)
+    end
+    mesh.Parent = kPart
+    local w = Instance.new("WeldConstraint")
+    w.Part0 = anchorPart; w.Part1 = kPart; w.Parent = kPart
+    kPart.Parent = char
+    table.insert(Runtime.ActiveVisuals.Avatar, kPart)
+    trackInst(kPart)
+end
+
+local function loadCatalogObjectById(assetId)
+    local num = tonumber(tostring(assetId):match("%d+"))
+    if not num then return nil end
+    local ok, objs = pcall(function() return game:GetObjects("rbxassetid://" .. tostring(num)) end)
+    if ok and type(objs) == "table" and #objs > 0 then
+        return objs[1], num
+    end
+    return nil, num
+end
+
+local function applyCustomAccessory(char, assetId)
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local head = char:FindFirstChild("Head")
+    local obj = loadCatalogObjectById(assetId)
+    if not obj then return false end
+    if obj:IsA("Accessory") then
+        obj.Name = "VBLNexusAcc_" .. tostring(assetId)
+        local attached = false
+        if hum then
+            attached = pcall(function() hum:AddAccessory(obj) end)
+        end
+        if not attached and head then
+            local handle = obj:FindFirstChild("Handle")
+            if handle and handle:IsA("BasePart") then
+                handle.CanCollide = false; handle.Massless = true
+                handle.CFrame = head.CFrame
+                local w = Instance.new("WeldConstraint"); w.Part0 = head; w.Part1 = handle; w.Parent = handle
+                obj.Parent = char
+                attached = true
+            end
+        end
+        if attached then
+            table.insert(Runtime.ActiveVisuals.Avatar, obj)
+            trackInst(obj)
+            return true
+        end
+    end
+    pcall(function() obj:Destroy() end)
+    return false
+end
+
+local function applyFaceId(char, assetId)
+    local head = char:FindFirstChild("Head")
+    if not head then return false end
+    local face = head:FindFirstChild("face") or head:FindFirstChildWhichIsA("Decal")
+    local obj, num = loadCatalogObjectById(assetId)
+    local texUrl = nil
+    if obj then
+        if obj:IsA("Decal") then
+            texUrl = obj.Texture
+        else
+            local d = obj:FindFirstChildWhichIsA("Decal", true)
+            if d then texUrl = d.Texture end
+        end
+        pcall(function() obj:Destroy() end)
+    end
+    if not texUrl and num then
+        texUrl = "rbxthumb://type=Asset&id=" .. tostring(num) .. "&w=420&h=420"
+    end
+    if not texUrl then return false end
+    if face and face:IsA("Decal") then
+        saveOrigProp(face, "Texture")
+        face.Texture = texUrl
+    else
+        local nf = Instance.new("Decal")
+        nf.Name = "VBLNexusFace"; nf.Face = Enum.NormalId.Front; nf.Texture = texUrl; nf.Parent = head
+        table.insert(Runtime.ActiveVisuals.Avatar, nf)
+        trackInst(nf)
+    end
+    return true
+end
+
+local function applyClothingId(char, className, propName, assetId)
+    local obj, num = loadCatalogObjectById(assetId)
+    local tmpl = nil
+    if obj then
+        if obj:IsA(className) then
+            tmpl = obj[propName]
+        else
+            local found = obj:FindFirstChildWhichIsA(className, true)
+            if found then tmpl = found[propName] end
+        end
+        pcall(function() obj:Destroy() end)
+    end
+    if not tmpl and num then
+        tmpl = "rbxassetid://" .. tostring(num)
+    end
+    if not tmpl then return false end
+    local existing = char:FindFirstChildWhichIsA(className)
+    if existing then
+        saveOrigProp(existing, propName)
+        existing[propName] = tmpl
+    else
+        local inst = Instance.new(className)
+        inst.Name = "VBLNexus" .. className
+        inst[propName] = tmpl
+        inst.Parent = char
+        table.insert(Runtime.ActiveVisuals.Avatar, inst)
+        trackInst(inst)
+    end
+    return true
 end
 
 local function refreshAvatarVisuals()
     clearAvatarVisuals()
     local char = LocalPlayer.Character
     if not char then return end
+
+    if State.SelectedSkinColor then
+        for _, p in ipairs(char:GetChildren()) do
+            if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then
+                saveOrigProp(p, "Color")
+                p.Color = State.SelectedSkinColor
+            end
+        end
+        local bc = char:FindFirstChildOfClass("BodyColors")
+        if bc then
+            for _, prop in ipairs({ "HeadColor3", "TorsoColor3", "LeftArmColor3", "RightArmColor3", "LeftLegColor3", "RightLegColor3" }) do
+                saveOrigProp(bc, prop)
+                bc[prop] = State.SelectedSkinColor
+            end
+        end
+    end
+
+    if State.SelectedShirtId then applyClothingId(char, "Shirt", "ShirtTemplate", State.SelectedShirtId) end
+    if State.SelectedPantsId then applyClothingId(char, "Pants", "PantsTemplate", State.SelectedPantsId) end
+    if State.SelectedFaceId and not State.Headless then applyFaceId(char, State.SelectedFaceId) end
+
     if State.Headless then
         local head = char:FindFirstChild("Head")
         if head and head:IsA("BasePart") then
-            Runtime.OrigAvatar[head] = { Transparency = head.Transparency }
+            saveOrigProp(head, "Transparency")
             head.Transparency = 1
             for _, d in ipairs(head:GetChildren()) do
                 if d:IsA("Decal") then
-                    Runtime.OrigAvatar[d] = { Transparency = d.Transparency }
+                    saveOrigProp(d, "Transparency")
                     d.Transparency = 1
                 end
             end
         end
     end
-    if State.KorbloxR then
-        for _, partName in ipairs({ "RightLowerLeg", "RightFoot", "Right Leg" }) do
-            local p = char:FindFirstChild(partName)
-            if p and p:IsA("BasePart") then
-                Runtime.OrigAvatar[p] = { Transparency = p.Transparency }
-                p.Transparency = 1
-            end
+
+    if State.KorbloxR then attachRealKorbloxLeg(char, "Right") end
+    if State.KorbloxL then attachRealKorbloxLeg(char, "Left") end
+
+    if State.SelectedHat and HatPresets[State.SelectedHat] then
+        local head = char:FindFirstChild("Head")
+        if head and head:IsA("BasePart") then
+            local info = HatPresets[State.SelectedHat]
+            local hPart = Instance.new("Part")
+            hPart.Name = "VBLNexusHat_" .. State.SelectedHat
+            hPart.Size = Vector3.new(1, 1, 1)
+            hPart.CanCollide = false; hPart.CanTouch = false; hPart.CanQuery = false; hPart.Massless = true
+            local mesh = Instance.new("SpecialMesh")
+            mesh.MeshType = Enum.MeshType.FileMesh
+            mesh.MeshId = info.Mesh
+            mesh.TextureId = info.Tex
+            mesh.Scale = info.Scale
+            mesh.Parent = hPart
+            hPart.CFrame = head.CFrame * info.Offset
+            local w = Instance.new("WeldConstraint"); w.Part0 = head; w.Part1 = hPart; w.Parent = hPart
+            hPart.Parent = char
+            table.insert(Runtime.ActiveVisuals.Avatar, hPart)
+            trackInst(hPart)
         end
     end
+
     if State.Halo then
         local head = char:FindFirstChild("Head")
         if head and head:IsA("BasePart") then
@@ -1044,6 +1254,10 @@ local function refreshAvatarVisuals()
             table.insert(Runtime.ActiveVisuals.Avatar, halo)
             trackInst(halo)
         end
+    end
+
+    for _, accId in ipairs(State.CustomAccessoryIds) do
+        applyCustomAccessory(char, accId)
     end
 end
 trackConn(LocalPlayer.CharacterAdded:Connect(function()
@@ -1184,25 +1398,92 @@ end
 local AimArc = makeArcPool(3.5)
 local BallArc = makeArcPool(3.0)
 
--- 5-line 3D Court Outline (4 borders + center net line) so you SEE your placed court!
+-- 3D Court Visualizers: Green IN-BOUNDS box + Red OUT-OF-BOUNDS outer zone + Yellow Net line + 3 calibration pins!
 local CourtLines = {}
 for i = 1, 5 do
     local ln = Instance.new("LineHandleAdornment")
     ln.Adornee = workspace.Terrain
-    ln.Thickness = (i == 5) and 4.0 or 2.5
-    ln.Color3 = (i == 5) and Color3.fromRGB(255, 210, 75) or Color3.fromRGB(0, 235, 155)
-    ln.Transparency = 0.25
-    ln.AlwaysOnTop = true
-    ln.Visible = false
-    ln.Parent = AdornFolder
+    ln.Thickness = (i == 5) and 4.5 or 3.2
+    ln.Color3 = (i == 5) and Color3.fromRGB(255, 215, 65) or Color3.fromRGB(0, 240, 150)
+    ln.Transparency = 0.18
+    ln.AlwaysOnTop = true; ln.Visible = false; ln.Parent = AdornFolder
     CourtLines[i] = ln
 end
 
-local function updateCourtBoxVisual(visible)
-    if not visible or not State.CourtLocked then
-        for i = 1, 5 do
-            if CourtLines[i].Visible then CourtLines[i].Visible = false end
+local OutLines = {}
+for i = 1, 4 do
+    local ln = Instance.new("LineHandleAdornment")
+    ln.Adornee = workspace.Terrain
+    ln.Thickness = 2.4
+    ln.Color3 = Color3.fromRGB(255, 70, 90)
+    ln.Transparency = 0.3
+    ln.AlwaysOnTop = true; ln.Visible = false; ln.Parent = AdornFolder
+    OutLines[i] = ln
+end
+
+local MarkPins = {}
+for i = 1, 3 do
+    local pin = Instance.new("CylinderHandleAdornment")
+    pin.Adornee = workspace.Terrain
+    pin.Height = 0.25; pin.Radius = 1.4
+    pin.Color3 = (i == 3) and Color3.fromRGB(255, 75, 95) or Color3.fromRGB(255, 215, 65)
+    pin.Transparency = 0.15; pin.AlwaysOnTop = true; pin.Visible = false; pin.Parent = AdornFolder
+    MarkPins[i] = pin
+end
+
+local function getMyFloorPos()
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return nil end
+    local rp = RaycastParams.new()
+    rp.FilterType = Enum.RaycastFilterType.Exclude
+    rp.FilterDescendantsInstances = { char }
+    local hit = workspace:Raycast(root.Position + Vector3.new(0, 2, 0), Vector3.new(0, -16, 0), rp)
+    local y = hit and hit.Position.Y or (root.Position.Y - 3)
+    return Vector3.new(root.Position.X, y, root.Position.Z)
+end
+
+local function apply3PointCourt()
+    local p1, p2, p3 = Runtime.MarkP1, Runtime.MarkP2, Runtime.MarkP3
+    if not (p1 and p2) then return false end
+    local netVec = Vector3.new(p2.X - p1.X, 0, p2.Z - p1.Z)
+    local width = netVec.Magnitude
+    if width < 8 then return false end
+    local normal = Vector3.new(-netVec.Z, 0, netVec.X).Unit
+    local center = Vector3.new((p1.X + p2.X) * 0.5, (p1.Y + p2.Y) * 0.5, (p1.Z + p2.Z) * 0.5)
+    State.FieldCenter = center
+    State.FloorY = center.Y
+    State.FieldWidth = math.clamp(math.floor(width + 0.5), 14, 140)
+    State.FieldNormal = normal
+    if p3 then
+        local halfLen = math.abs((p3 - center):Dot(normal))
+        if halfLen >= 8 then
+            State.FieldLength = math.clamp(math.floor(halfLen * 2 + 0.5), 24, 240)
         end
+    end
+    State.CourtLocked = true
+    Runtime.ManualCourt = true
+    Runtime.NetRef = nil
+    Runtime.LockedCorner = nil
+    State.ShowCourtBox = true
+    Runtime.CourtFlashUntil = os.clock() + 12.0
+    State.CourtSource = p3 and "Разметка ПОЛЕ/АУТ ✓" or "Сетка A-B (жми 3)"
+    return true
+end
+
+local function updateCourtBoxVisual(visible)
+    local pins = { Runtime.MarkP1, Runtime.MarkP2, Runtime.MarkP3 }
+    for i = 1, 3 do
+        if pins[i] and (visible or os.clock() <= Runtime.CourtFlashUntil) then
+            MarkPins[i].Visible = true
+            MarkPins[i].CFrame = CFrame.new(pins[i] + Vector3.new(0, 0.14, 0)) * CFrame.Angles(math.rad(90), 0, 0)
+        elseif MarkPins[i].Visible then
+            MarkPins[i].Visible = false
+        end
+    end
+    if not visible or not State.CourtLocked then
+        for i = 1, 5 do if CourtLines[i].Visible then CourtLines[i].Visible = false end end
+        for i = 1, 4 do if OutLines[i].Visible then OutLines[i].Visible = false end end
         return
     end
     local f = State.FieldNormal
@@ -1223,6 +1504,22 @@ local function updateCourtBoxVisual(visible)
             CourtLines[i].Visible = true
             CourtLines[i].Length = d.Magnitude
             CourtLines[i].CFrame = CFrame.lookAt(a, b)
+        end
+    end
+    -- Red outer Out-of-Bounds boundary (+5 studs outside the playable court)
+    local ohw, ohl = hw + 5, hl + 5
+    local o1 = c + f * ohl - r * ohw
+    local o2 = c + f * ohl + r * ohw
+    local o3 = c - f * ohl + r * ohw
+    local o4 = c - f * ohl - r * ohw
+    local oSegs = { { o1, o2 }, { o2, o3 }, { o3, o4 }, { o4, o1 } }
+    for i = 1, 4 do
+        local a, b = oSegs[i][1], oSegs[i][2]
+        local d = b - a
+        if d.Magnitude > 0.1 then
+            OutLines[i].Visible = true
+            OutLines[i].Length = d.Magnitude
+            OutLines[i].CFrame = CFrame.lookAt(a, b)
         end
     end
 end
@@ -1413,7 +1710,7 @@ TitleLbl.Font = Enum.Font.GothamBlack
 TitleLbl.TextSize = 15
 TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
 TitleLbl.TextColor3 = Theme.Text
-TitleLbl.Text = "VBL NEXUS  <font color=\"#00EB9B\">v3.1</font>"
+TitleLbl.Text = "VBL NEXUS  <font color=\"#00EB9B\">v3.2</font>"
 TitleLbl.RichText = true
 TitleLbl.Parent = Header
 
@@ -1700,16 +1997,68 @@ addButtonRow(TabCombat, {
     },
 })
 
+-- 3-Point Exact POLE / OUT Boundary Placer
+addButtonRow(TabCombat, {
+    {
+        Text = "1. Сетка край A",
+        Color = Theme.CardHover,
+        TextColor = Color3.fromRGB(255, 215, 65),
+        OnClick = function(btn)
+            local p = getMyFloorPos()
+            if p then
+                Runtime.MarkP1 = p; Runtime.CourtFlashUntil = os.clock() + 15
+                btn.Text = "1. Край A ✓"
+                if Runtime.MarkP2 then apply3PointCourt() end
+            end
+        end,
+    },
+    {
+        Text = "2. Сетка край B",
+        Color = Theme.CardHover,
+        TextColor = Color3.fromRGB(255, 215, 65),
+        OnClick = function(btn)
+            local p = getMyFloorPos()
+            if p then
+                Runtime.MarkP2 = p; Runtime.CourtFlashUntil = os.clock() + 15
+                btn.Text = "2. Край B ✓"
+                if Runtime.MarkP1 then apply3PointCourt() end
+            end
+        end,
+    },
+    {
+        Text = "3. Линия АУТА",
+        Color = Color3.fromRGB(70, 24, 34),
+        TextColor = Theme.Danger,
+        OnClick = function(btn)
+            local p = getMyFloorPos()
+            if p then
+                Runtime.MarkP3 = p; Runtime.CourtFlashUntil = os.clock() + 15
+                btn.Text = "3. АУТ ✓"
+                if Runtime.MarkP1 and Runtime.MarkP2 then
+                    apply3PointCourt()
+                elseif State.CourtLocked then
+                    local hl = math.abs((p - State.FieldCenter):Dot(State.FieldNormal))
+                    if hl >= 8 then
+                        State.FieldLength = math.clamp(math.floor(hl * 2 + 0.5), 24, 240)
+                        State.ShowCourtBox = true
+                    end
+                end
+                for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
+            end
+        end,
+    },
+})
+
 addButtonRow(TabCombat, {
     {
         Text = "Сетка (я тут)",
         Color = Theme.AccentDim,
         TextColor = Theme.Accent,
-        OnClick = function() setCourtManualHere() end,
+        OnClick = function() Runtime.MarkP1 = nil; Runtime.MarkP2 = nil; Runtime.MarkP3 = nil; setCourtManualHere() end,
     },
     {
         Text = "Авто-поле",
-        OnClick = function() Runtime.ManualCourt = false; detectCourt(true); Runtime.CourtFlashUntil = os.clock() + 4.0 end,
+        OnClick = function() Runtime.ManualCourt = false; Runtime.MarkP1 = nil; Runtime.MarkP2 = nil; Runtime.MarkP3 = nil; detectCourt(true); Runtime.CourtFlashUntil = os.clock() + 5.0 end,
     },
     {
         Text = "Повернуть 90°",
@@ -1763,7 +2112,7 @@ addSlider(TabCombat, "Дальность Auto Set", 8, 24, 1,
 -- Tab 2: ESP & Guides
 addToggle(TabESP, "Линия цели удара", "Показывает выбранный угол и траекторию",
     function() return State.AimGuide end, function(v) State.AimGuide = v end)
-addToggle(TabESP, "Показать разметку поля (3D)", "Отображает границы поставленного поля и сетку",
+addToggle(TabESP, "Показать ПОЛЕ / АУТ (3D)", "Зелёный = ПОЛЕ, Красный = АУТ, Жёлтый = сетка",
     function() return State.ShowCourtBox end, function(v) State.ShowCourtBox = v end)
 addToggle(TabESP, "Место падения мяча (In/Out)", "Голубой = в поле, Красный = АУТ",
     function() return State.LandingRing end, function(v) State.LandingRing = v end)
@@ -1778,13 +2127,90 @@ addToggle(TabESP, "Подсветка мяча (Neon Glow)", "Выделяет �
 addToggle(TabESP, "Верхняя панель быстрых кнопок", "CORNER / TILT / SET / ПОЛЕ поверх экрана",
     function() return State.QuickBar end, function(v) State.QuickBar = v; QuickBar.Visible = v end)
 
--- Tab 3: Visuals (Avatar + Game Assets Scanner)
-addToggle(TabVisual, "Headless (визуально)", nil,
-    function() return State.Headless end, function(v) State.Headless = v; refreshAvatarVisuals() end)
-addToggle(TabVisual, "Korblox Right (визуально)", nil,
+-- Tab 3: Visuals — Real 3D Korblox + Avatar Skin Catalog + Custom Roblox ID Builder + Game FX
+addToggle(TabVisual, "Real Korblox Right (3D меш)", "Настоящая 3D-нога Korblox Deathspeaker (R15 и R6)",
     function() return State.KorbloxR end, function(v) State.KorbloxR = v; refreshAvatarVisuals() end)
+addToggle(TabVisual, "Real Korblox Left (3D меш)", "Настоящая 3D-нога Korblox на левую ногу",
+    function() return State.KorbloxL end, function(v) State.KorbloxL = v; refreshAvatarVisuals() end)
+addToggle(TabVisual, "Headless (без головы)", "Скрывает голову и лицо, сохраняя волосы и шапки",
+    function() return State.Headless end, function(v) State.Headless = v; refreshAvatarVisuals() end)
 addToggle(TabVisual, "Emerald Halo (нимб)", nil,
     function() return State.Halo end, function(v) State.Halo = v; refreshAvatarVisuals() end)
+
+-- Hats Catalog (Real Roblox Meshes)
+addButtonRow(TabVisual, {
+    { Text = "Valkyrie", OnClick = function() State.SelectedHat = (State.SelectedHat == "Valkyrie") and nil or "Valkyrie"; refreshAvatarVisuals() end },
+    { Text = "Violet Valk", OnClick = function() State.SelectedHat = (State.SelectedHat == "VioletValk") and nil or "VioletValk"; refreshAvatarVisuals() end },
+    { Text = "Dominus", OnClick = function() State.SelectedHat = (State.SelectedHat == "Dominus") and nil or "Dominus"; refreshAvatarVisuals() end },
+    { Text = "Снять шапку", OnClick = function() State.SelectedHat = nil; refreshAvatarVisuals() end },
+})
+
+-- Faces Catalog (Real Roblox Catalog IDs)
+addButtonRow(TabVisual, {
+    { Text = "SSHF Лицо", OnClick = function() State.SelectedFaceId = 494291269; refreshAvatarVisuals() end },
+    { Text = "Vampire", OnClick = function() State.SelectedFaceId = 2409285794; refreshAvatarVisuals() end },
+    { Text = "Beast Mode", OnClick = function() State.SelectedFaceId = 128992838; refreshAvatarVisuals() end },
+    { Text = "Stitchface", OnClick = function() State.SelectedFaceId = 8329679; refreshAvatarVisuals() end },
+})
+
+-- Skin Tone Presets
+addButtonRow(TabVisual, {
+    { Text = "Светлый", OnClick = function() State.SelectedSkinColor = Color3.fromRGB(245, 205, 175); refreshAvatarVisuals() end },
+    { Text = "Загар", OnClick = function() State.SelectedSkinColor = Color3.fromRGB(204, 142, 105); refreshAvatarVisuals() end },
+    { Text = "Тёмный", OnClick = function() State.SelectedSkinColor = Color3.fromRGB(106, 68, 48); refreshAvatarVisuals() end },
+    { Text = "Чёрный", OnClick = function() State.SelectedSkinColor = Color3.fromRGB(24, 24, 30); refreshAvatarVisuals() end },
+    { Text = "Свой тон", OnClick = function() State.SelectedSkinColor = nil; refreshAvatarVisuals() end },
+})
+
+-- Custom Roblox Skin Builder (Enter ANY Roblox Catalog ID!)
+local IdBox = Instance.new("TextBox")
+IdBox.Size = UDim2.new(1, 0, 0, 34)
+IdBox.BackgroundColor3 = Theme.Card
+IdBox.Font = Enum.Font.GothamBold; IdBox.TextSize = 12
+IdBox.TextColor3 = Theme.Text
+IdBox.PlaceholderText = "Введи любой Roblox ID (шапка / волосы / одежда / лицо)..."
+IdBox.PlaceholderColor3 = Theme.Muted
+IdBox.Text = ""; IdBox.ClearTextOnFocus = false
+IdBox.Parent = TabVisual
+round(IdBox, 9); stroke(IdBox, Theme.Accent, 1, 0.5)
+
+addButtonRow(TabVisual, {
+    {
+        Text = "+ Аксессуар",
+        Color = Theme.AccentDim,
+        TextColor = Theme.Accent,
+        OnClick = function(btn)
+            local num = tonumber(IdBox.Text:match("%d+"))
+            if num then
+                table.insert(State.CustomAccessoryIds, num)
+                refreshAvatarVisuals()
+                btn.Text = "Надето ✓"
+                task.delay(1.2, function() if btn and btn.Parent then btn.Text = "+ Аксессуар" end end)
+            end
+        end,
+    },
+    {
+        Text = "+ Футболка",
+        OnClick = function()
+            local num = tonumber(IdBox.Text:match("%d+"))
+            if num then State.SelectedShirtId = num; refreshAvatarVisuals() end
+        end,
+    },
+    {
+        Text = "+ Штаны",
+        OnClick = function()
+            local num = tonumber(IdBox.Text:match("%d+"))
+            if num then State.SelectedPantsId = num; refreshAvatarVisuals() end
+        end,
+    },
+    {
+        Text = "+ Лицо",
+        OnClick = function()
+            local num = tonumber(IdBox.Text:match("%d+"))
+            if num then State.SelectedFaceId = num; refreshAvatarVisuals() end
+        end,
+    },
+})
 
 local ScanListFrame = Instance.new("Frame")
 ScanListFrame.Size = UDim2.new(1, 0, 0, 0)
@@ -1836,10 +2262,15 @@ addButtonRow(TabVisual, {
         end,
     },
     {
-        Text = "Сбросить визуал",
+        Text = "Сбросить весь скин",
+        Color = Color3.fromRGB(70, 24, 34),
+        TextColor = Theme.Danger,
         OnClick = function()
             State.SelectedScoreFX = nil; State.SelectedBallSkin = nil
-            State.Headless = false; State.KorbloxR = false; State.Halo = false
+            State.Headless = false; State.KorbloxR = false; State.KorbloxL = false; State.Halo = false
+            State.SelectedHat = nil; State.SelectedFaceId = nil
+            State.SelectedShirtId = nil; State.SelectedPantsId = nil
+            State.SelectedSkinColor = nil; State.CustomAccessoryIds = {}
             refreshAvatarVisuals()
             for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
         end,
@@ -1966,16 +2397,20 @@ trackConn(RunService.Heartbeat:Connect(function()
         local fy = State.CourtLocked and State.FloorY or (root.Position.Y - 3)
         local land, eta, r = predictLanding(ball, fy)
         if land then
-            local col = (State.CourtLocked and not isInBounds(land)) and Theme.Danger or Theme.Cyan
+            local isOut = State.CourtLocked and not isInBounds(land)
+            Runtime.LastLandingOut = State.CourtLocked and isOut or nil
+            local col = isOut and Theme.Danger or Theme.Cyan
             LandingRing.Visible = true
             LandingRing.Color3 = col
             LandingRing.CFrame = CFrame.new(land + Vector3.new(0, 0.08, 0)) * CFrame.Angles(math.rad(90), 0, 0)
             drawArc(BallArc, ball.Position, land + Vector3.new(0, r, 0), workspace.Gravity * eta * eta / 8, col)
         else
+            Runtime.LastLandingOut = nil
             LandingRing.Visible = false
             drawArc(BallArc)
         end
     else
+        Runtime.LastLandingOut = nil
         LandingRing.Visible = false
         drawArc(BallArc)
     end
@@ -2099,7 +2534,16 @@ trackConn(RunService.Heartbeat:Connect(function()
                 and (findMobileSetBtn() and "Кнопка SET ✓" or "SET не найдена")
                 or "ПКМ (RMB)"
             local ballTxt = ball and string.format("Мяч: %d ст", math.floor(ballDist + 0.5)) or "Нет мяча"
-            StatusBadge.Text = "● " .. State.CourtSource .. "  •  " .. ballTxt
+            if Runtime.LastLandingOut == true then
+                StatusBadge.Text = "● АУТ!  •  " .. ballTxt
+                StatusBadge.TextColor3 = Theme.Danger
+            elseif Runtime.LastLandingOut == false then
+                StatusBadge.Text = "● В ПОЛЕ  •  " .. ballTxt
+                StatusBadge.TextColor3 = Theme.Accent
+            else
+                StatusBadge.Text = "● " .. State.CourtSource .. "  •  " .. ballTxt
+                StatusBadge.TextColor3 = Theme.Accent
+            end
             DashCard.Text = string.format(
                 "Поле: %s (%.0f×%.0f)  •  Цель: %s\nAuto Set: %s  •  Тильт: %s  •  Режим: %s",
                 State.CourtSource, State.FieldWidth, State.FieldLength,
