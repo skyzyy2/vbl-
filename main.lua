@@ -1,0 +1,2127 @@
+-- VBL NEXUS v3.1 | Multi-Corner Pixel Mix • Real Auto Tilt • Mobile Touch Auto Set • 3D Court Box
+-- Zero-lag event-driven ball tracker, steady-camera corner tilt, reliable mobile HUD triggers.
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local SoundService = game:GetService("SoundService")
+local GuiService = game:GetService("GuiService")
+local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end)
+    and game:GetService("VirtualInputManager") or nil
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local env = (getgenv and getgenv()) or _G
+if env.__VBLHubCleanup then
+    pcall(env.__VBLHubCleanup)
+end
+
+local UI_NAME = "VBLNexusV3"
+local guiParent = (pcall(function() return game:GetService("CoreGui") end) and game:GetService("CoreGui")) or PlayerGui
+for _, old in ipairs({
+    "VisualCatalogUI", "VBLVisualCatalogUI", "VBLHubV20", "VBLHubV21", "VBLHubV22",
+    "VBLHubV23", "VBLHubV24", "VBLHubV25", "VBLHubV26", "VBLHubV27", UI_NAME
+}) do
+    for _, parent in ipairs({ guiParent, PlayerGui }) do
+        local inst = parent and parent:FindFirstChild(old)
+        if inst then pcall(function() inst:Destroy() end) end
+    end
+end
+
+local Connections = {}
+local Threads = {}
+local Spawned = {}
+local function trackConn(c) table.insert(Connections, c); return c end
+local function trackInst(i) table.insert(Spawned, i); return i end
+local function trimLower(s) return string.lower((tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))) end
+
+---------------------------------------------------------------------
+-- Central State
+---------------------------------------------------------------------
+local State = {
+    -- Core Gameplay Assists
+    AutoCorner = true,
+    AutoTilt = true,
+    TiltMode = "Авто",           -- Авто | В угол A/D | Вниз S | Вглубь W
+    AutoShiftLock = false,       -- OFF by default: keeps camera steady like showcase video
+    CornerMode = "Pixel Mix",    -- Pixel Mix | Pixel Corner | Auto Smart | Demon Cut | Line Shot | Cross Cut | Left | Right
+    DemonCutNearNet = true,
+    HitRange = 18,
+    InBoundsMargin = 5,
+    PixelMargin = 2.4,
+    SmoothTurn = false,          -- OFF = instant crisp snap on jump-spike; ON = smooth fast turn
+
+    -- Auto Set (Grounded only, Mobile SET button / PC RMB)
+    AutoSet = false,
+    SetRange = 16,
+
+    -- Visuals & ESP
+    AimGuide = true,
+    ShowCourtBox = false,
+    LandingRing = true,
+    PlayerESP = false,
+    QuickBar = true,
+    BallGlow = false,
+
+    -- Movement & Misc
+    AutoJump = false,
+    CustomSpeed = false,
+    WalkSpeed = 24,
+    CustomJump = false,
+    JumpPower = 60,
+    LowGFX = false,
+
+    -- Court Geometry
+    CourtLocked = false,
+    CourtSource = "Поиск...",
+    FieldCenter = Vector3.zero,
+    FieldNormal = Vector3.new(0, 0, 1),
+    FieldWidth = 46,
+    FieldLength = 88,
+    FloorY = 0,
+
+    -- Selected Game/Avatar Visuals
+    SelectedScoreFX = nil,
+    SelectedBallSkin = nil,
+    Headless = false,
+    KorbloxR = false,
+    Halo = false,
+
+    -- Keybinds (PC)
+    ToggleKey = Enum.KeyCode.RightShift,
+    CornerKey = Enum.KeyCode.G,
+    SetKey = Enum.KeyCode.F,
+}
+
+local Runtime = {
+    MenuOpen = true,
+    ActiveBalls = {},
+    PlayerRoots = {},
+    ActiveVisuals = { Avatar = {}, Ball = {} },
+    OrigAvatar = {},
+    ScoreTemplates = {},
+    BallTemplates = {},
+    BundleTemplates = {},
+    LastScoreClock = 0,
+    LastJumpClock = 0,
+    LastCourtScan = 0,
+    LastBallScan = 0,
+    LastHudUpdate = 0,
+    ManualCourt = false,
+    NetRef = nil,
+    -- Aim & Ground latches
+    AimDir = nil,
+    TiltDir = nil,
+    UseCamAim = false,
+    TurnedHum = nil,
+    WasAirborne = false,
+    LockedCorner = nil,
+    LockedCornerName = "",
+    LastCornerSide = -1,
+    MixIndex = 0,
+    CourtFlashUntil = 0,
+    SpikeHoldUntil = 0,
+    JumpBlockUntil = 0,
+    GroundSince = nil,
+    GroundHum = nil,
+    SetBall = nil,
+    HasSetFlight = false,
+    LastSetClock = 0,
+    ShiftLockActive = false,
+    ShiftLockBtn = nil,
+    ShiftLockSent = false,
+    ShiftLockForcedUGS = false,
+    ShiftLockRetry = 0,
+    CachedSetBtn = nil,
+    CachedLockBtn = nil,
+    WindowFocused = true,
+    UIRefreshers = {},
+}
+
+---------------------------------------------------------------------
+-- Cleanup Handler
+---------------------------------------------------------------------
+local function restorePlayerESP()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character then
+            local hl = plr.Character:FindFirstChild("VBLNexusESP")
+            if hl then pcall(function() hl:Destroy() end) end
+        end
+    end
+end
+
+local function releaseShiftLock()
+    if not Runtime.ShiftLockActive then return end
+    Runtime.ShiftLockActive = false
+    if Runtime.ShiftLockForcedUGS then
+        pcall(function()
+            UserSettings():GetService("UserGameSettings").RotationType = Enum.RotationType.MovementRelative
+        end)
+    end
+    Runtime.ShiftLockBtn = nil
+    Runtime.ShiftLockSent = false
+    Runtime.ShiftLockForcedUGS = false
+end
+
+env.__VBLHubCleanup = function()
+    pcall(function() RunService:UnbindFromRenderStep("VBLNexusAim") end)
+    pcall(function() RunService:UnbindFromRenderStep("VBLNexusTilt") end)
+    for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
+    for _, th in ipairs(Threads) do pcall(function() task.cancel(th) end) end
+    for _, inst in ipairs(Spawned) do pcall(function() if inst and inst.Parent then inst:Destroy() end end) end
+    restorePlayerESP()
+    releaseShiftLock()
+    local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if hum then
+        if Runtime.TurnedHum == hum then hum.AutoRotate = true end
+        if State.CustomSpeed then hum.WalkSpeed = 16 end
+        if State.CustomJump then hum.JumpPower = 50 end
+    end
+end
+
+---------------------------------------------------------------------
+-- Event-Driven Ball Tracker (Top-level + Balls folders + fallback)
+---------------------------------------------------------------------
+local function isBallObject(obj)
+    if not obj or not obj.Parent then return false end
+    if obj:IsA("Model") then
+        if Players:GetPlayerFromCharacter(obj) then return false end
+        local n = trimLower(obj.Name)
+        return string.find(n, "client_ball", 1, true) ~= nil
+            or string.find(n, "ball", 1, true) ~= nil
+            or string.find(n, "volley", 1, true) ~= nil
+    elseif obj:IsA("BasePart") and string.sub(obj.Name, 1, 3) ~= "VBL" then
+        local n = trimLower(obj.Name)
+        return string.find(n, "client_ball", 1, true) ~= nil
+            or n == "ball" or n == "volleyball"
+    end
+    return false
+end
+
+local function getBallPart(obj)
+    if obj:IsA("BasePart") then return obj end
+    if obj:IsA("Model") then
+        return obj.PrimaryPart or obj:FindFirstChild("Ball", true) or obj:FindFirstChildWhichIsA("BasePart", true)
+    end
+    return nil
+end
+
+local applyBallVisuals
+local playScoreFXAt
+
+local function registerBall(obj)
+    if not isBallObject(obj) or Runtime.ActiveBalls[obj] then return end
+    task.delay(0.03, function()
+        if not obj or not obj.Parent then return end
+        local part = getBallPart(obj)
+        if part then
+            Runtime.ActiveBalls[obj] = part
+            Runtime.SetBall = part
+            Runtime.HasSetFlight = false
+            if applyBallVisuals then applyBallVisuals(part) end
+        end
+    end)
+end
+
+local function unregisterBall(obj)
+    local part = Runtime.ActiveBalls[obj]
+    if part then
+        if playScoreFXAt and State.SelectedScoreFX then
+            local now = os.clock()
+            if (now - Runtime.LastScoreClock) >= 1.2 then
+                Runtime.LastScoreClock = now
+                pcall(playScoreFXAt, part.Position)
+            end
+        end
+        if Runtime.SetBall == part then
+            Runtime.SetBall = nil
+            Runtime.HasSetFlight = false
+        end
+        Runtime.ActiveBalls[obj] = nil
+    end
+end
+
+local function watchBallContainer(container)
+    for _, ch in ipairs(container:GetChildren()) do
+        registerBall(ch)
+    end
+    trackConn(container.ChildAdded:Connect(registerBall))
+    trackConn(container.ChildRemoved:Connect(unregisterBall))
+end
+
+watchBallContainer(workspace)
+for _, ch in ipairs(workspace:GetChildren()) do
+    if ch:IsA("Folder") then
+        local n = trimLower(ch.Name)
+        if string.find(n, "ball", 1, true) or n == "game" or n == "active" then
+            watchBallContainer(ch)
+        end
+    end
+end
+
+local function getClosestBall(origin)
+    local best, bestDist = nil, math.huge
+    local count = 0
+    for obj, part in pairs(Runtime.ActiveBalls) do
+        if obj and obj.Parent and part and part.Parent then
+            count += 1
+            local d = (part.Position - origin).Magnitude
+            if d < bestDist then
+                bestDist = d
+                best = part
+            end
+        else
+            Runtime.ActiveBalls[obj] = nil
+        end
+    end
+    -- Lightweight fallback if no ball is cached yet (throttled to every 0.5s)
+    if count == 0 and (os.clock() - Runtime.LastBallScan) >= 0.5 then
+        Runtime.LastBallScan = os.clock()
+        for _, ch in ipairs(workspace:GetChildren()) do
+            if isBallObject(ch) then registerBall(ch) end
+        end
+    end
+    return best, bestDist
+end
+
+---------------------------------------------------------------------
+-- Player Root Cache & Green Highlight ESP
+---------------------------------------------------------------------
+local function syncOnePlayerESP(plr)
+    if plr == LocalPlayer or not plr.Character then return end
+    local hl = plr.Character:FindFirstChild("VBLNexusESP")
+    if State.PlayerESP then
+        if not hl then
+            hl = Instance.new("Highlight")
+            hl.Name = "VBLNexusESP"
+            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hl.Parent = plr.Character
+        end
+        hl.FillColor = Color3.fromRGB(35, 255, 145)
+        hl.OutlineColor = Color3.fromRGB(160, 255, 205)
+        hl.FillTransparency = 0.65
+        hl.OutlineTransparency = 0.1
+    elseif hl then
+        hl:Destroy()
+    end
+end
+
+local function refreshAllPlayerESP()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        syncOnePlayerESP(plr)
+    end
+end
+
+local function trackPlayer(plr)
+    if plr == LocalPlayer then return end
+    local function onChar(char)
+        Runtime.PlayerRoots[plr] = char and char:WaitForChild("HumanoidRootPart", 3) or nil
+        if State.PlayerESP then task.defer(function() syncOnePlayerESP(plr) end) end
+    end
+    if plr.Character then onChar(plr.Character) end
+    trackConn(plr.CharacterAdded:Connect(onChar))
+    trackConn(plr.CharacterRemoving:Connect(function() Runtime.PlayerRoots[plr] = nil end))
+end
+for _, p in ipairs(Players:GetPlayers()) do trackPlayer(p) end
+trackConn(Players.PlayerAdded:Connect(trackPlayer))
+trackConn(Players.PlayerRemoving:Connect(function(p) Runtime.PlayerRoots[p] = nil end))
+
+---------------------------------------------------------------------
+-- Mobile HUD Button Discovery & Reliable Activation
+---------------------------------------------------------------------
+local function isGuiVisible(obj)
+    if not obj or not obj.Parent then return false end
+    if obj:IsA("GuiObject") then
+        local sz = obj.AbsoluteSize
+        if sz.X <= 4 or sz.Y <= 4 then return false end
+    end
+    local cur = obj
+    while cur and cur ~= PlayerGui do
+        if cur:IsA("ScreenGui") then
+            return cur.Enabled and cur.Name ~= UI_NAME
+        elseif cur:IsA("GuiObject") then
+            if not cur.Visible then return false end
+        end
+        cur = cur.Parent
+    end
+    return false
+end
+
+local function findHudButton(keywords, excludes)
+    local bestBtn, bestScore = nil, 0
+    for _, gui in ipairs(PlayerGui:GetChildren()) do
+        if gui:IsA("ScreenGui") and gui.Name ~= UI_NAME and gui.Enabled then
+            local gn = trimLower(gui.Name)
+            local bonus = (string.find(gn, "mobile", 1, true) or string.find(gn, "touch", 1, true)
+                or string.find(gn, "control", 1, true) or string.find(gn, "hud", 1, true)
+                or string.find(gn, "action", 1, true) or string.find(gn, "game", 1, true)) and 3 or 0
+            for _, d in ipairs(gui:GetDescendants()) do
+                if d:IsA("GuiButton") and d.Visible and isGuiVisible(d) then
+                    local bn = trimLower(d.Name)
+                    local pn = d.Parent and trimLower(d.Parent.Name) or ""
+                    local gpn = (d.Parent and d.Parent.Parent) and trimLower(d.Parent.Parent.Name) or ""
+                    local txt = d:IsA("TextButton") and trimLower(d.Text) or ""
+                    if txt == "" then
+                        local lbl = d:FindFirstChildWhichIsA("TextLabel", true)
+                        if lbl and trimLower(lbl.Text) ~= "" then txt = trimLower(lbl.Text) end
+                    end
+                    -- Also inspect sibling TextLabels (many mobile HUD buttons wrap ImageButton + TextLabel in a Frame!)
+                    if txt == "" and d.Parent and d.Parent:IsA("GuiObject") then
+                        for _, sib in ipairs(d.Parent:GetChildren()) do
+                            if sib:IsA("TextLabel") and sib.Visible and trimLower(sib.Text) ~= "" then
+                                txt = trimLower(sib.Text)
+                                break
+                            end
+                        end
+                    end
+                    local bad = false
+                    for _, ex in ipairs(excludes) do
+                        if string.find(bn, ex, 1, true) or string.find(pn, ex, 1, true) or string.find(txt, ex, 1, true) then
+                            bad = true; break
+                        end
+                    end
+                    if not bad then
+                        local score = 0
+                        for _, kw in ipairs(keywords) do
+                            if bn == kw or txt == kw then
+                                score = math.max(score, 10 + bonus)
+                            elseif pn == kw or gpn == kw then
+                                score = math.max(score, 8 + bonus)
+                            elseif string.find(bn, "%f[%a]" .. kw .. "%f[%A]") or string.find(txt, "%f[%a]" .. kw .. "%f[%A]") then
+                                score = math.max(score, 6 + bonus)
+                            elseif string.find(bn, kw, 1, true) or string.find(pn, kw, 1, true) or string.find(txt, kw, 1, true) then
+                                score = math.max(score, 3 + bonus)
+                            end
+                        end
+                        if score > bestScore then
+                            bestScore = score
+                            bestBtn = d
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return bestBtn
+end
+
+local touchSeq = 700
+local function fireButtonOnce(btn)
+    if not btn or not btn.Parent then return false end
+    local sg = btn:FindFirstAncestorOfClass("ScreenGui")
+    local inset = (sg and not sg.IgnoreGuiInset) and GuiService:GetGuiInset() or Vector2.zero
+    local pos = btn.AbsolutePosition + btn.AbsoluteSize * 0.5 + inset
+
+    -- Path 1: On Mobile Touch, real C++ SendTouchEvent triggers InputBegan(Touch) + TouchTap + Activated natively!
+    if UserInputService.TouchEnabled and VirtualInputManager then
+        touchSeq = (touchSeq % 900) + 700
+        local tid = touchSeq
+        local okTouch = pcall(function()
+            VirtualInputManager:SendTouchEvent(tid, 0, pos.X, pos.Y)
+            task.delay(0.04, function()
+                pcall(function() VirtualInputManager:SendTouchEvent(tid, 2, pos.X, pos.Y) end)
+            end)
+        end)
+        if okTouch then return true end
+    end
+
+    -- Path 2: Direct Lua signal invocation via getconnections / firesignal
+    if type(getconnections) == "function" then
+        local function fireSig(sig, ...)
+            local ok, conns = pcall(getconnections, sig)
+            if ok and type(conns) == "table" and #conns > 0 then
+                if select("#", ...) == 0 and type(firesignal) == "function" and pcall(firesignal, sig) then
+                    return true
+                end
+                local any = false
+                for _, c in ipairs(conns) do
+                    local args = { ... }
+                    if pcall(function() c:Fire(table.unpack(args)) end) then any = true end
+                end
+                if any then return true end
+            end
+            return false
+        end
+        if fireSig(btn.Activated) then return true end
+        if fireSig(btn.MouseButton1Click) then return true end
+        if fireSig(btn.MouseButton1Down) then
+            task.delay(0.04, function()
+                if btn and btn.Parent then fireSig(btn.MouseButton1Up) end
+            end)
+            return true
+        end
+        if fireSig(btn.TouchTap) then return true end
+        local fakeTouch = {
+            UserInputType = Enum.UserInputType.Touch,
+            UserInputState = Enum.UserInputState.Begin,
+            KeyCode = Enum.KeyCode.Unknown,
+            Position = Vector3.new(pos.X, pos.Y, 0),
+            Delta = Vector3.zero,
+        }
+        if fireSig(btn.InputBegan, fakeTouch) then
+            task.delay(0.04, function()
+                if btn and btn.Parent then
+                    fakeTouch.UserInputState = Enum.UserInputState.End
+                    fireSig(btn.InputEnded, fakeTouch)
+                end
+            end)
+            return true
+        end
+    elseif type(firesignal) == "function" then
+        if pcall(firesignal, btn.Activated) then return true end
+    end
+
+    -- Path 3: Mouse click fallback with exact GuiInset
+    if VirtualInputManager then
+        return pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
+            task.delay(0.04, function()
+                pcall(function() VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0) end)
+            end)
+        end)
+    end
+    return false
+end
+
+local function findMobileSetBtn()
+    if Runtime.CachedSetBtn and isGuiVisible(Runtime.CachedSetBtn) then
+        return Runtime.CachedSetBtn
+    end
+    Runtime.CachedSetBtn = findHudButton(
+        { "set", "setbtn", "set_btn", "setbutton", "toss" },
+        { "jumpset", "jump_set", "setting", "reset", "preset", "asset", "offset", "setkey", "shop", "buy", "equip", "close", "menu", "lobby" }
+    )
+    return Runtime.CachedSetBtn
+end
+
+local function findMobileLockBtn()
+    if Runtime.CachedLockBtn and isGuiVisible(Runtime.CachedLockBtn) then
+        return Runtime.CachedLockBtn
+    end
+    Runtime.CachedLockBtn = findHudButton(
+        { "shiftlock", "shift_lock", "mouselock", "shift lock", "cameralock", "lock" },
+        { "unlock", "block", "clock", "roblox", "menu", "shop", "close", "buy", "locked" }
+    )
+    return Runtime.CachedLockBtn
+end
+
+local function isCameraRelative()
+    if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then return true end
+    local ok, val = pcall(function()
+        return UserSettings():GetService("UserGameSettings").RotationType == Enum.RotationType.CameraRelative
+    end)
+    return ok and val or false
+end
+
+local function setShiftLock(active)
+    if not active or not State.AutoShiftLock or not Runtime.WindowFocused or UserInputService:GetFocusedTextBox() then
+        releaseShiftLock()
+        Runtime.ShiftLockRetry = 0
+        return
+    end
+    if Runtime.ShiftLockActive then
+        if Runtime.ShiftLockForcedUGS then
+            pcall(function()
+                UserSettings():GetService("UserGameSettings").RotationType = Enum.RotationType.CameraRelative
+            end)
+        end
+        return
+    end
+    local now = os.clock()
+    if now < Runtime.ShiftLockRetry then return end
+    Runtime.ShiftLockRetry = now + 0.12
+    if isCameraRelative() then
+        Runtime.ShiftLockActive = true
+        Runtime.ShiftLockSent = false
+        Runtime.ShiftLockForcedUGS = false
+        return
+    end
+    if UserInputService.TouchEnabled then
+        local btn = findMobileLockBtn()
+        if btn and fireButtonOnce(btn) then
+            Runtime.ShiftLockBtn = btn
+            Runtime.ShiftLockSent = true
+            Runtime.ShiftLockActive = true
+        end
+    end
+    if pcall(function()
+        UserSettings():GetService("UserGameSettings").RotationType = Enum.RotationType.CameraRelative
+    end) then
+        Runtime.ShiftLockForcedUGS = true
+        Runtime.ShiftLockActive = true
+    end
+end
+
+trackConn(UserInputService.WindowFocusReleased:Connect(function() Runtime.WindowFocused = false; releaseShiftLock() end))
+trackConn(UserInputService.WindowFocused:Connect(function() Runtime.WindowFocused = true end))
+trackConn(LocalPlayer.CharacterRemoving:Connect(function() releaseShiftLock(); Runtime.GroundSince = nil end))
+trackConn(UserInputService.JumpRequest:Connect(function()
+    Runtime.JumpBlockUntil = os.clock() + 0.18
+    Runtime.GroundSince = nil
+end))
+
+local function isGroundedForSet(hum, root, now)
+    if Runtime.GroundHum ~= hum then
+        Runtime.GroundHum = hum
+        Runtime.GroundSince = nil
+    end
+    local st = hum:GetState()
+    local standing = st == Enum.HumanoidStateType.Running
+        or st == Enum.HumanoidStateType.Landed
+        or st == Enum.HumanoidStateType.RunningNoPhysics
+    if not standing or hum.Jump or hum.Health <= 0 or hum.Sit or hum.PlatformStand
+        or hum.FloorMaterial == Enum.Material.Air or now < Runtime.JumpBlockUntil
+        or math.abs(root.AssemblyLinearVelocity.Y) > 4.5 then
+        Runtime.GroundSince = nil
+        return false
+    end
+    Runtime.GroundSince = Runtime.GroundSince or now
+    return (now - Runtime.GroundSince) >= 0.03
+end
+
+-- Real VBL ground SET: Mobile SET button on Touch; Right Mouse Button (RMB) on PC (Q is Bump!).
+local function triggerSetOnce(hum, root)
+    if not isGroundedForSet(hum, root, os.clock()) or UserInputService:GetFocusedTextBox() then
+        return false
+    end
+    if UserInputService.TouchEnabled then
+        local btn = findMobileSetBtn()
+        if btn then return fireButtonOnce(btn) end
+        return false
+    end
+    if VirtualInputManager then
+        local cam = workspace.CurrentCamera
+        local vp = cam and cam.ViewportSize or Vector2.new(960, 540)
+        return pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 1, true, game, 0)
+            task.delay(0.04, function()
+                pcall(function()
+                    VirtualInputManager:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 1, false, game, 0)
+                end)
+            end)
+        end)
+    end
+    return false
+end
+
+---------------------------------------------------------------------
+-- Bulletproof 3-Tier Court Detector (Raycast Floor + Deep Net Model Scan + Manual)
+---------------------------------------------------------------------
+local function courtSide(pos)
+    return (pos - State.FieldCenter):Dot(State.FieldNormal)
+end
+
+local function isWithinCourt(pos, pad)
+    pad = pad or 12
+    local d = pos - State.FieldCenter
+    local right = Vector3.new(-State.FieldNormal.Z, 0, State.FieldNormal.X)
+    return math.abs(d:Dot(State.FieldNormal)) <= (State.FieldLength * 0.5 + pad)
+        and math.abs(d:Dot(right)) <= (State.FieldWidth * 0.5 + pad)
+end
+
+local function isInBounds(pos)
+    local d = pos - State.FieldCenter
+    local right = Vector3.new(-State.FieldNormal.Z, 0, State.FieldNormal.X)
+    return math.abs(d:Dot(State.FieldNormal)) <= (State.FieldLength * 0.5 + 0.05)
+        and math.abs(d:Dot(right)) <= (State.FieldWidth * 0.5 + 0.05)
+end
+
+-- Stand at the net facing the enemy side and press "Сетка (я тут)" -> locks exact court center & both sides!
+local function setCourtManualHere()
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local cam = workspace.CurrentCamera
+    if not root then return false end
+    local look = (cam and cam.CFrame.LookVector) or root.CFrame.LookVector
+    local flat = Vector3.new(look.X, 0, look.Z)
+    if flat.Magnitude < 0.05 then flat = Vector3.new(0, 0, -1) end
+    State.FieldNormal = flat.Unit
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = { char }
+    local hit = workspace:Raycast(root.Position + Vector3.new(0, 2, 0), Vector3.new(0, -16, 0), rayParams)
+    State.FloorY = hit and hit.Position.Y or (root.Position.Y - 3)
+    -- Center directly at the net position under the player (no blind +10 offset!)
+    State.FieldCenter = Vector3.new(root.Position.X, State.FloorY, root.Position.Z)
+    State.CourtLocked = true
+    Runtime.ManualCourt = true
+    Runtime.NetRef = nil
+    Runtime.LockedCorner = nil
+    Runtime.CourtFlashUntil = os.clock() + 6.0
+    State.CourtSource = "Вручную"
+    return true
+end
+
+local function detectCourt(force)
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return false end
+    if Runtime.ManualCourt and State.CourtLocked and not force then return true end
+    Runtime.LastCourtScan = os.clock()
+    local myPos = root.Position
+
+    -- Step 1: Raycast straight down to find the exact floor under our feet (works on ANY map!)
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = { char }
+    local floorHit = workspace:Raycast(myPos + Vector3.new(0, 2, 0), Vector3.new(0, -24, 0), rayParams)
+    local floorPart = floorHit and floorHit.Instance or nil
+    local floorY = floorHit and floorHit.Position.Y or (myPos.Y - 3)
+
+    -- Step 2: Find nearest Net (Part OR Model via GetBoundingBox) anywhere in workspace (skip players)
+    local bestNetCF, bestNetSize, bestNetDist, bestNetInst = nil, nil, 110, nil
+    local bestFloor, bestFloorDist = nil, 110
+    if floorPart and floorPart:IsA("BasePart") and math.min(floorPart.Size.X, floorPart.Size.Z) >= 20
+        and math.max(floorPart.Size.X, floorPart.Size.Z) <= 260 then
+        bestFloor = floorPart
+        bestFloorDist = (floorPart.Position - myPos).Magnitude
+    end
+
+    for _, top in ipairs(workspace:GetChildren()) do
+        if not Players:GetPlayerFromCharacter(top) and not isBallObject(top) and top.Name ~= "Terrain" then
+            local function inspectObj(obj)
+                local n = trimLower(obj.Name)
+                if obj:IsA("Model") and (n == "net" or string.find(n, "net", 1, true))
+                    and not string.find(n, "planet", 1, true) and not string.find(n, "magnet", 1, true) then
+                    local ok, cf, sz = pcall(obj.GetBoundingBox, obj)
+                    if ok and math.max(sz.X, sz.Z) >= 14 and math.max(sz.X, sz.Z) <= 95 and sz.Y >= 4 and sz.Y <= 30 then
+                        local d = (cf.Position - myPos).Magnitude
+                        if d < bestNetDist then
+                            bestNetDist, bestNetCF, bestNetSize, bestNetInst = d, cf, sz, obj
+                        end
+                    end
+                elseif obj:IsA("BasePart") and string.sub(obj.Name, 1, 3) ~= "VBL" then
+                    if (n == "net" or string.find(n, "net", 1, true))
+                        and not string.find(n, "planet", 1, true) and not string.find(n, "magnet", 1, true)
+                        and math.max(obj.Size.X, obj.Size.Z) >= 14 and math.max(obj.Size.X, obj.Size.Z) <= 95 then
+                        local d = (obj.Position - myPos).Magnitude
+                        if d < bestNetDist then
+                            bestNetDist, bestNetCF, bestNetSize, bestNetInst = d, obj.CFrame, obj.Size, obj
+                        end
+                    elseif (string.find(n, "court", 1, true) or string.find(n, "floor", 1, true) or string.find(n, "field", 1, true))
+                        and obj.Size.X >= 24 and obj.Size.Z >= 24 and obj.Size.X <= 260 and obj.Size.Z <= 280 then
+                        local d = (obj.Position - myPos).Magnitude
+                        if d < bestFloorDist then
+                            bestFloorDist, bestFloor = d, obj
+                        end
+                    end
+                end
+            end
+            inspectObj(top)
+            if top:IsA("Folder") or top:IsA("Model") then
+                for _, d in ipairs(top:GetDescendants()) do
+                    if d:IsA("Model") or d:IsA("BasePart") then inspectObj(d) end
+                end
+            end
+        end
+    end
+
+    if bestNetCF then
+        local wide = bestNetSize.X >= bestNetSize.Z
+        local normalVec = wide and bestNetCF.LookVector or bestNetCF.RightVector
+        local flatN = Vector3.new(normalVec.X, 0, normalVec.Z)
+        if flatN.Magnitude > 0.05 then
+            State.FieldNormal = flatN.Unit
+            local w = math.clamp(math.max(bestNetSize.X, bestNetSize.Z) * 0.92, 34, 56)
+            local l = bestFloor and math.clamp(math.max(bestFloor.Size.X, bestFloor.Size.Z) * 0.72, 64, 96) or 84
+            State.FieldWidth = math.floor(w + 0.5)
+            State.FieldLength = math.floor(l + 0.5)
+            State.FloorY = bestFloor and (bestFloor.Position.Y + bestFloor.Size.Y * 0.5) or floorY
+            State.FieldCenter = Vector3.new(bestNetCF.Position.X, State.FloorY, bestNetCF.Position.Z)
+            Runtime.NetRef = bestNetInst
+            Runtime.ManualCourt = false
+            State.CourtLocked = true
+            State.CourtSource = "Сетка (" .. bestNetInst.Name .. ")"
+            return true
+        end
+    elseif bestFloor then
+        local wide = bestFloor.Size.X >= bestFloor.Size.Z
+        local normalVec = wide and bestFloor.CFrame.RightVector or bestFloor.CFrame.LookVector
+        local flatN = Vector3.new(normalVec.X, 0, normalVec.Z)
+        if flatN.Magnitude > 0.05 then
+            State.FieldNormal = flatN.Unit
+            State.FieldWidth = math.clamp(math.floor(math.min(bestFloor.Size.X, bestFloor.Size.Z) * 0.72 + 0.5), 34, 56)
+            State.FieldLength = math.clamp(math.floor(math.max(bestFloor.Size.X, bestFloor.Size.Z) * 0.72 + 0.5), 64, 96)
+            State.FloorY = bestFloor.Position.Y + bestFloor.Size.Y * 0.5
+            State.FieldCenter = Vector3.new(bestFloor.Position.X, State.FloorY, bestFloor.Position.Z)
+            Runtime.NetRef = bestFloor
+            Runtime.ManualCourt = false
+            State.CourtLocked = true
+            State.CourtSource = "Пол (" .. bestFloor.Name .. ")"
+            return true
+        end
+    end
+
+    State.CourtLocked = false
+    State.CourtSource = "Не найдена (авто-фолбек)"
+    return false
+end
+
+---------------------------------------------------------------------
+-- Corner Targeting & Style Depth Compensation (Pixel Corner!)
+---------------------------------------------------------------------
+local function getStyleScale()
+    local raw = ""
+    for _, obj in ipairs({ LocalPlayer, LocalPlayer.Character }) do
+        if obj then
+            for _, k in ipairs({ "EquippedStyle", "CurrentStyle", "Style" }) do
+                local v = obj:GetAttribute(k)
+                if type(v) == "string" and v ~= "" then raw = trimLower(v); break end
+            end
+        end
+    end
+    if string.find(raw, "sanu", 1, true) or string.find(raw, "sanju", 1, true)
+        or string.find(raw, "ushijima", 1, true) or string.find(raw, "bokuto", 1, true)
+        or string.find(raw, "kiryu", 1, true) or string.find(raw, "timeskip", 1, true) then
+        return 0.78, 0.90, true -- power spiker -> needs slight backward S-tilt
+    elseif string.find(raw, "oikawa", 1, true) or string.find(raw, "sakusa", 1, true)
+        or string.find(raw, "atsumu", 1, true) or string.find(raw, "miya", 1, true) then
+        return 0.86, 0.80, false
+    end
+    return 0.88, 0.92, false
+end
+
+local function computeCornerTarget(originPos, advanceCycle)
+    if not State.CourtLocked then
+        -- Fallback: alternate Left <-> Right relative to camera forward so it never sticks to one side
+        local cam = workspace.CurrentCamera
+        local fwd = cam and cam.CFrame.LookVector or Vector3.new(0, 0, -1)
+        fwd = Vector3.new(fwd.X, 0, fwd.Z)
+        fwd = fwd.Magnitude > 0.05 and fwd.Unit or Vector3.new(0, 0, -1)
+        local right = Vector3.new(-fwd.Z, 0, fwd.X)
+        if advanceCycle then Runtime.LastCornerSide = -Runtime.LastCornerSide end
+        local sideLabel = Runtime.LastCornerSide < 0 and "Лево" or "Право"
+        return originPos + fwd * 34 + right * (15 * Runtime.LastCornerSide), false, sideLabel, Runtime.LastCornerSide
+    end
+
+    local depthScale, widthScale, isPower = getStyleScale()
+    local mySide = courtSide(originPos)
+    -- If standing dead-on the net line (e.g. just placed court), use camera forward to pick enemy side
+    local f
+    if math.abs(mySide) < 1.2 then
+        local cam = workspace.CurrentCamera
+        local cl = cam and cam.CFrame.LookVector or State.FieldNormal
+        f = State.FieldNormal * (cl:Dot(State.FieldNormal) >= 0 and 1 or -1)
+    else
+        f = State.FieldNormal * (mySide >= 0 and -1 or 1)
+    end
+    local right = Vector3.new(-f.Z, 0, f.X)
+    local hw, hl = State.FieldWidth * 0.5, State.FieldLength * 0.5
+
+    local margin = math.clamp(State.InBoundsMargin, 2, 16)
+    local edge = math.max(5, (hw - margin) * widthScale)
+    local deep = math.max(8, (hl - margin) * depthScale)
+
+    local pxM = math.clamp(State.PixelMargin, 1.4, 5)
+    local pxEdge = math.max(5, hw - pxM)
+    local pxDeep = math.max(8, hl - pxM)
+
+    local function spot(z, x) return State.FieldCenter + f * z + right * x end
+    local pts = {
+        PixelLeft  = { pos = spot(pxDeep, -pxEdge), name = "Дальн. Лево",  side = -1, short = false },
+        PixelRight = { pos = spot(pxDeep,  pxEdge), name = "Дальн. Право", side =  1, short = false },
+        DeepLeft   = { pos = spot(deep,   -edge),   name = "Угол Лево",    side = -1, short = false },
+        DeepRight  = { pos = spot(deep,    edge),   name = "Угол Право",   side =  1, short = false },
+        MidLeft    = { pos = spot(deep * 0.62, -edge), name = "Центр Лево",  side = -1, short = false },
+        MidRight   = { pos = spot(deep * 0.62,  edge), name = "Центр Право", side =  1, short = false },
+        CutLeft    = { pos = spot(math.min(deep * 0.40, 10), -pxEdge * 0.94), name = "Коротк. Лево",  side = -1, short = true },
+        CutRight   = { pos = spot(math.min(deep * 0.40, 10),  pxEdge * 0.94), name = "Коротк. Право", side =  1, short = true },
+    }
+
+    -- Collect actual enemy roots on the opponent's half of the court
+    local enemies = {}
+    for _, r in pairs(Runtime.PlayerRoots) do
+        if r and r.Parent and isWithinCourt(r.Position, 14) then
+            local eSide = (r.Position - State.FieldCenter):Dot(f)
+            if eSide > 1.0 then
+                table.insert(enemies, r.Position)
+            end
+        end
+    end
+
+    local function pickBest(list)
+        if #enemies == 0 then
+            -- No enemies (e.g. Practice / solo): cycle smoothly through ALL corners on every new jump!
+            if advanceCycle then
+                Runtime.MixIndex = (Runtime.MixIndex % #list) + 1
+            elseif Runtime.MixIndex < 1 or Runtime.MixIndex > #list then
+                Runtime.MixIndex = 1
+            end
+            return list[Runtime.MixIndex]
+        end
+
+        -- Real match: score EVERY candidate by true uncapped clearance from enemies + slight variety bonus
+        local best, bestScore = list[1], -math.huge
+        for _, entry in ipairs(list) do
+            local p = entry.pos
+            local minEnemy = math.huge
+            for _, ep in ipairs(enemies) do
+                local d = Vector3.new(ep.X - p.X, 0, ep.Z - p.Z).Magnitude
+                if d < minEnemy then minEnemy = d end
+            end
+            -- Variety tie-breaker: prefer switching sides when two corners are similarly open
+            local variety = (entry.side ~= Runtime.LastCornerSide) and 3.5 or 0
+            local score = minEnemy + variety
+            if score > bestScore then
+                bestScore = score
+                best = entry
+            end
+        end
+        if advanceCycle then Runtime.LastCornerSide = best.side end
+        return best
+    end
+
+    local mode = State.CornerMode
+    local chosen
+    if mode == "Pixel Mix" then
+        local list = { pts.PixelLeft, pts.PixelRight }
+        if State.DemonCutNearNet and math.abs(mySide) <= 16 then
+            table.insert(list, pts.CutRight)
+            table.insert(list, pts.CutLeft)
+        end
+        chosen = pickBest(list)
+    elseif mode == "Pixel Corner" then
+        chosen = pickBest({ pts.PixelLeft, pts.PixelRight })
+    elseif mode == "Demon Cut" then
+        chosen = pickBest({ pts.CutLeft, pts.CutRight })
+        return chosen.pos, true, chosen.name, chosen.side
+    elseif mode == "Left" then
+        chosen = pts.PixelLeft
+    elseif mode == "Right" then
+        chosen = pts.PixelRight
+    elseif mode == "Line Shot" then
+        chosen = ((pts.PixelLeft.pos - originPos).Magnitude <= (pts.PixelRight.pos - originPos).Magnitude)
+            and pts.PixelLeft or pts.PixelRight
+    elseif mode == "Cross Cut" then
+        chosen = ((pts.PixelLeft.pos - originPos).Magnitude >= (pts.PixelRight.pos - originPos).Magnitude)
+            and pts.PixelLeft or pts.PixelRight
+    else -- Auto Smart
+        local opts = { pts.DeepLeft, pts.DeepRight, pts.MidLeft, pts.MidRight }
+        if State.DemonCutNearNet and math.abs(mySide) <= 16 then
+            table.insert(opts, pts.CutLeft)
+            table.insert(opts, pts.CutRight)
+        end
+        chosen = pickBest(opts)
+    end
+
+    return chosen.pos, (isPower or chosen.short), chosen.name, chosen.side
+end
+
+---------------------------------------------------------------------
+-- Precision Character + Tilt Engine (RenderStepped + Stepped — beats AutoRotate!)
+---------------------------------------------------------------------
+do
+    local function yawOf(v) return math.atan2(-v.X, -v.Z) end
+    local function wrap(a) return (a + math.pi) % (2 * math.pi) - math.pi end
+
+    local function applyCharacterFacing(dt)
+        local dir = Runtime.AimDir
+        if not dir then return end
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not root or not hum or hum.Health <= 0 then return end
+
+        if Runtime.UseCamAim and State.AutoShiftLock then
+            local cam = workspace.CurrentCamera
+            if cam then
+                local cf = cam.CFrame
+                local look = cf.LookVector
+                if math.abs(look.Y) < 0.96 then
+                    local diff = wrap(yawOf(dir) - yawOf(look))
+                    if math.abs(diff) > 0.015 then
+                        local step = State.SmoothTurn
+                            and math.clamp(diff * (1 - math.exp(-20 * math.clamp(dt, 1/240, 1/20))), -math.rad(680) * dt, math.rad(680) * dt)
+                            or math.clamp(diff, -math.rad(45), math.rad(45))
+                        local rot = CFrame.Angles(0, step, 0)
+                        local focus = cam.Focus.Position
+                        local pos = focus + rot:VectorToWorldSpace(cf.Position - focus)
+                        cam.CFrame = CFrame.lookAt(pos, pos + rot:VectorToWorldSpace(look))
+                    end
+                end
+            end
+        else
+            -- Steady Camera (like the showcase video): turn ONLY HumanoidRootPart + apply mid-air Tilt!
+            if hum.AutoRotate then
+                Runtime.TurnedHum = hum
+                hum.AutoRotate = false
+            end
+            root.AssemblyAngularVelocity = Vector3.zero
+            local curLook = root.CFrame.LookVector
+            local curYaw = yawOf(curLook)
+            local tgtYaw = yawOf(dir)
+            local diff = wrap(tgtYaw - curYaw)
+            local newYaw = State.SmoothTurn
+                and (curYaw + diff * (1 - math.exp(-28 * math.clamp(dt, 1/240, 1/20))))
+                or tgtYaw
+            root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, newYaw, 0)
+            if Runtime.TiltDir and State.AutoTilt then
+                pcall(function() hum:Move(Runtime.TiltDir, false) end)
+            end
+        end
+    end
+
+    -- Run Auto Tilt right AFTER Roblox ControlModule (Input + 1) so MoveDirection is NEVER overwritten!
+    pcall(function() RunService:UnbindFromRenderStep("VBLNexusTilt") end)
+    RunService:BindToRenderStep("VBLNexusTilt", Enum.RenderPriority.Input.Value + 1, function()
+        if not (Runtime.TiltDir and State.AutoTilt) then return end
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health > 0 then
+            pcall(function() hum:Move(Runtime.TiltDir, false) end)
+        end
+    end)
+
+    pcall(function() RunService:UnbindFromRenderStep("VBLNexusAim") end)
+    RunService:BindToRenderStep("VBLNexusAim", Enum.RenderPriority.Character.Value + 1, applyCharacterFacing)
+    trackConn(RunService.Stepped:Connect(function(_, dt)
+        if Runtime.AimDir and not Runtime.UseCamAim then
+            applyCharacterFacing(dt)
+        end
+    end))
+end
+
+---------------------------------------------------------------------
+-- Visuals: Avatar, Ball Glow/Skin, Game Scanner & Score FX
+---------------------------------------------------------------------
+local function clearAvatarVisuals()
+    for _, inst in ipairs(Runtime.ActiveVisuals.Avatar) do
+        if inst and inst.Parent then pcall(function() inst:Destroy() end) end
+    end
+    Runtime.ActiveVisuals.Avatar = {}
+    for part, orig in pairs(Runtime.OrigAvatar) do
+        if part and part.Parent then
+            pcall(function()
+                if orig.Transparency ~= nil then part.Transparency = orig.Transparency end
+            end)
+        end
+    end
+    Runtime.OrigAvatar = {}
+end
+
+local function refreshAvatarVisuals()
+    clearAvatarVisuals()
+    local char = LocalPlayer.Character
+    if not char then return end
+    if State.Headless then
+        local head = char:FindFirstChild("Head")
+        if head and head:IsA("BasePart") then
+            Runtime.OrigAvatar[head] = { Transparency = head.Transparency }
+            head.Transparency = 1
+            for _, d in ipairs(head:GetChildren()) do
+                if d:IsA("Decal") then
+                    Runtime.OrigAvatar[d] = { Transparency = d.Transparency }
+                    d.Transparency = 1
+                end
+            end
+        end
+    end
+    if State.KorbloxR then
+        for _, partName in ipairs({ "RightLowerLeg", "RightFoot", "Right Leg" }) do
+            local p = char:FindFirstChild(partName)
+            if p and p:IsA("BasePart") then
+                Runtime.OrigAvatar[p] = { Transparency = p.Transparency }
+                p.Transparency = 1
+            end
+        end
+    end
+    if State.Halo then
+        local head = char:FindFirstChild("Head")
+        if head and head:IsA("BasePart") then
+            local halo = Instance.new("Part")
+            halo.Name = "VBLNexusHalo"
+            halo.Shape = Enum.PartType.Cylinder
+            halo.Size = Vector3.new(0.14, 2.2, 2.2)
+            halo.Color = Color3.fromRGB(0, 255, 175)
+            halo.Material = Enum.Material.Neon
+            halo.CanCollide = false; halo.Massless = true
+            halo.CFrame = head.CFrame * CFrame.new(0, 1.15, 0) * CFrame.Angles(0, 0, math.rad(90))
+            local w = Instance.new("WeldConstraint"); w.Part0 = head; w.Part1 = halo; w.Parent = halo
+            halo.Parent = char
+            table.insert(Runtime.ActiveVisuals.Avatar, halo)
+            trackInst(halo)
+        end
+    end
+end
+trackConn(LocalPlayer.CharacterAdded:Connect(function()
+    task.wait(0.6)
+    refreshAvatarVisuals()
+end))
+
+applyBallVisuals = function(ballPart)
+    if not ballPart or not ballPart.Parent then return end
+    local old = ballPart:FindFirstChild("VBLNexusBallFX")
+    if old then old:Destroy() end
+    if State.BallGlow then
+        local hl = Instance.new("Highlight")
+        hl.Name = "VBLNexusBallFX"
+        hl.FillColor = Color3.fromRGB(0, 255, 175)
+        hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+        hl.FillTransparency = 0.45
+        hl.OutlineTransparency = 0.05
+        hl.Parent = ballPart
+        trackInst(hl)
+    end
+    if State.SelectedBallSkin then
+        pcall(function()
+            local clone = State.SelectedBallSkin:Clone()
+            clone.Name = "VBLNexusBallSkin"
+            local oldSkin = ballPart:FindFirstChild("VBLNexusBallSkin")
+            if oldSkin then oldSkin:Destroy() end
+            if clone:IsA("BasePart") then
+                clone.Anchored = false; clone.CanCollide = false; clone.Massless = true
+                clone.CFrame = ballPart.CFrame
+                local w = Instance.new("WeldConstraint"); w.Part0 = ballPart; w.Part1 = clone; w.Parent = clone
+                clone.Parent = ballPart
+            elseif clone:IsA("Model") then
+                for _, p in ipairs(clone:GetDescendants()) do
+                    if p:IsA("BasePart") then
+                        p.Anchored = false; p.CanCollide = false; p.Massless = true
+                        local w = Instance.new("WeldConstraint"); w.Part0 = ballPart; w.Part1 = p; w.Parent = p
+                    end
+                end
+                clone:PivotTo(ballPart.CFrame)
+                clone.Parent = ballPart
+            end
+        end)
+    end
+end
+
+playScoreFXAt = function(pos)
+    local tmpl = State.SelectedScoreFX
+    if not tmpl then return end
+    pcall(function()
+        local anchor = Instance.new("Part")
+        anchor.Name = "VBLNexusScoreAnchor"
+        anchor.Anchored = true; anchor.CanCollide = false; anchor.Transparency = 1
+        anchor.Size = Vector3.new(2, 2, 2); anchor.Position = pos
+        anchor.Parent = workspace
+        trackInst(anchor)
+        local clone = tmpl:Clone()
+        if clone:IsA("BasePart") then
+            clone.Anchored = true; clone.CanCollide = false; clone.CFrame = CFrame.new(pos)
+        elseif clone:IsA("Model") then
+            for _, p in ipairs(clone:GetDescendants()) do
+                if p:IsA("BasePart") then p.Anchored = true; p.CanCollide = false end
+            end
+            clone:PivotTo(CFrame.new(pos))
+        end
+        clone.Parent = anchor
+        local cleanupSounds = {}
+        for _, d in ipairs(clone:GetDescendants()) do
+            if d:IsA("ParticleEmitter") then
+                if d.Parent and d.Parent:IsA("Folder") then d.Parent = anchor end
+                d.Enabled = true
+                d:Emit(tonumber(d:GetAttribute("EmitCount")) or 40)
+            elseif d:IsA("Sound") then
+                local s = d:Clone(); s.Parent = SoundService; s:Play()
+                table.insert(cleanupSounds, s)
+            end
+        end
+        task.delay(3.0, function()
+            if anchor and anchor.Parent then anchor:Destroy() end
+            for _, s in ipairs(cleanupSounds) do if s and s.Parent then s:Destroy() end end
+        end)
+    end)
+end
+
+local function scanGameAssets()
+    Runtime.ScoreTemplates = {}
+    Runtime.BallTemplates = {}
+    local seenS, seenB = {}, {}
+    for _, root in ipairs({ ReplicatedStorage }) do
+        for _, obj in ipairs(root:GetDescendants()) do
+            local pName = obj.Parent and trimLower(obj.Parent.Name) or ""
+            local oName = trimLower(obj.Name)
+            if (string.find(pName, "score", 1, true) or string.find(pName, "goal", 1, true) or string.find(pName, "celebration", 1, true))
+                and (obj:IsA("Model") or obj:IsA("Folder") or obj:IsA("BasePart")) and not seenS[obj.Name] then
+                seenS[obj.Name] = true
+                table.insert(Runtime.ScoreTemplates, obj)
+            elseif (string.find(pName, "ball", 1, true) and (string.find(pName, "skin", 1, true) or string.find(pName, "cosmetic", 1, true) or pName == "balls"))
+                and (obj:IsA("Model") or obj:IsA("BasePart")) and not string.find(oName, "hitbox", 1, true) and not seenB[obj.Name] then
+                seenB[obj.Name] = true
+                table.insert(Runtime.BallTemplates, obj)
+            end
+        end
+    end
+    return #Runtime.ScoreTemplates, #Runtime.BallTemplates
+end
+
+---------------------------------------------------------------------
+-- 3D Court Visualizers (Target Spot + Parabolic Arc + Landing Ring)
+---------------------------------------------------------------------
+local ScreenGui = trackInst(Instance.new("ScreenGui"))
+ScreenGui.Name = UI_NAME
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.Parent = guiParent
+
+local AdornFolder = Instance.new("Folder"); AdornFolder.Name = "Adorns"; AdornFolder.Parent = ScreenGui
+local TargetDot = Instance.new("CylinderHandleAdornment")
+TargetDot.Adornee = workspace.Terrain; TargetDot.Height = 0.14; TargetDot.Radius = 2.1
+TargetDot.Color3 = Color3.fromRGB(0, 255, 165); TargetDot.Transparency = 0.25
+TargetDot.AlwaysOnTop = true; TargetDot.Visible = false; TargetDot.Parent = AdornFolder
+
+local LandingRing = Instance.new("CylinderHandleAdornment")
+LandingRing.Adornee = workspace.Terrain; LandingRing.Height = 0.08; LandingRing.Radius = 2.6; LandingRing.InnerRadius = 2.1
+LandingRing.Color3 = Color3.fromRGB(70, 215, 255); LandingRing.Transparency = 0.25
+LandingRing.Visible = false; LandingRing.Parent = AdornFolder
+
+local function makeArcPool(thickness)
+    local pool = { shown = false }
+    for i = 1, 16 do
+        local ln = Instance.new("LineHandleAdornment")
+        ln.Adornee = workspace.Terrain; ln.Thickness = thickness; ln.Transparency = 0.2
+        ln.AlwaysOnTop = true; ln.Visible = false; ln.Parent = AdornFolder
+        pool[i] = ln
+    end
+    return pool
+end
+local AimArc = makeArcPool(3.5)
+local BallArc = makeArcPool(3.0)
+
+-- 5-line 3D Court Outline (4 borders + center net line) so you SEE your placed court!
+local CourtLines = {}
+for i = 1, 5 do
+    local ln = Instance.new("LineHandleAdornment")
+    ln.Adornee = workspace.Terrain
+    ln.Thickness = (i == 5) and 4.0 or 2.5
+    ln.Color3 = (i == 5) and Color3.fromRGB(255, 210, 75) or Color3.fromRGB(0, 235, 155)
+    ln.Transparency = 0.25
+    ln.AlwaysOnTop = true
+    ln.Visible = false
+    ln.Parent = AdornFolder
+    CourtLines[i] = ln
+end
+
+local function updateCourtBoxVisual(visible)
+    if not visible or not State.CourtLocked then
+        for i = 1, 5 do
+            if CourtLines[i].Visible then CourtLines[i].Visible = false end
+        end
+        return
+    end
+    local f = State.FieldNormal
+    local r = Vector3.new(-f.Z, 0, f.X)
+    local hw, hl = State.FieldWidth * 0.5, State.FieldLength * 0.5
+    local c = Vector3.new(State.FieldCenter.X, State.FloorY + 0.12, State.FieldCenter.Z)
+    local p1 = c + f * hl - r * hw
+    local p2 = c + f * hl + r * hw
+    local p3 = c - f * hl + r * hw
+    local p4 = c - f * hl - r * hw
+    local n1 = c - r * hw
+    local n2 = c + r * hw
+    local segs = { { p1, p2 }, { p2, p3 }, { p3, p4 }, { p4, p1 }, { n1, n2 } }
+    for i = 1, 5 do
+        local a, b = segs[i][1], segs[i][2]
+        local d = b - a
+        if d.Magnitude > 0.1 then
+            CourtLines[i].Visible = true
+            CourtLines[i].Length = d.Magnitude
+            CourtLines[i].CFrame = CFrame.lookAt(a, b)
+        end
+    end
+end
+
+local function drawArc(pool, from, to, lift, color)
+    if not from or not to then
+        if pool.shown then
+            for i = 1, #pool do pool[i].Visible = false end
+            pool.shown = false
+        end
+        return
+    end
+    pool.shown = true
+    local prev = from
+    local n = #pool
+    for i = 1, n do
+        local t = i / n
+        local pt = from:Lerp(to, t) + Vector3.new(0, 4 * lift * t * (1 - t), 0)
+        local seg = pt - prev
+        local ln = pool[i]
+        if seg.Magnitude > 0.05 then
+            ln.Visible = true
+            ln.Color3 = color
+            ln.Length = seg.Magnitude
+            ln.CFrame = CFrame.lookAt(prev, pt)
+        else
+            ln.Visible = false
+        end
+        prev = pt
+    end
+end
+
+local function predictLanding(ball, floorY)
+    local p, v = ball.Position, ball.AssemblyLinearVelocity
+    local g = workspace.Gravity
+    local r = math.max(0.5, ball.Size.Y * 0.5)
+    local h = p.Y - floorY - r
+    if g <= 0 or h < -0.5 or (h < 0.1 and v.Y <= 0) then return nil end
+    h = math.max(h, 0)
+    local t = (v.Y + math.sqrt(v.Y * v.Y + 2 * g * h)) / g
+    if t <= 0.02 or t > 7 then return nil end
+    return Vector3.new(p.X + v.X * t, floorY, p.Z + v.Z * t), t, r
+end
+
+---------------------------------------------------------------------
+-- BRAND NEW UI: VBL NEXUS v3.0 (Obsidian Glass + Neon Emerald)
+---------------------------------------------------------------------
+local Theme = {
+    BG       = Color3.fromRGB(11, 14, 21),
+    Sidebar  = Color3.fromRGB(15, 20, 30),
+    Card     = Color3.fromRGB(20, 27, 40),
+    CardHover= Color3.fromRGB(26, 35, 52),
+    Stroke   = Color3.fromRGB(45, 62, 88),
+    Accent   = Color3.fromRGB(0, 235, 155),
+    AccentDim= Color3.fromRGB(16, 78, 62),
+    Cyan     = Color3.fromRGB(56, 196, 255),
+    Danger   = Color3.fromRGB(255, 82, 98),
+    Text     = Color3.fromRGB(240, 246, 255),
+    Muted    = Color3.fromRGB(135, 154, 182),
+}
+
+local function round(inst, r)
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r); c.Parent = inst; return c
+end
+local function stroke(inst, col, th, tr)
+    local s = Instance.new("UIStroke"); s.Color = col; s.Thickness = th or 1; s.Transparency = tr or 0.35; s.Parent = inst; return s
+end
+
+-- Helper: Universal Touch + Mouse Dragging
+local function makeDraggable(dragHandle, targetFrame)
+    local dragging, dragInput, startPos, startFramePos = false, nil, nil, nil
+    dragHandle.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            startPos = inp.Position
+            startFramePos = targetFrame.Position
+            inp.Changed:Connect(function()
+                if inp.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    dragHandle.InputChanged:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch then
+            dragInput = inp
+        end
+    end)
+    trackConn(UserInputService.InputChanged:Connect(function(inp)
+        if dragging and inp == dragInput then
+            local delta = inp.Position - startPos
+            targetFrame.Position = UDim2.new(
+                startFramePos.X.Scale, startFramePos.X.Offset + delta.X,
+                startFramePos.Y.Scale, startFramePos.Y.Offset + delta.Y
+            )
+        end
+    end))
+end
+
+-- Persistent Floating Toggle Button (ALWAYS stays visible on screen!)
+local FloatBtn = Instance.new("TextButton")
+FloatBtn.Name = "TogglePill"
+FloatBtn.Size = UDim2.fromOffset(62, 34)
+FloatBtn.Position = UDim2.new(0, 14, 0, 74)
+FloatBtn.BackgroundColor3 = Theme.BG
+FloatBtn.Text = "VBL"
+FloatBtn.Font = Enum.Font.GothamBlack
+FloatBtn.TextSize = 14
+FloatBtn.TextColor3 = Theme.Accent
+FloatBtn.AutoButtonColor = false
+FloatBtn.Parent = ScreenGui
+round(FloatBtn, 17)
+stroke(FloatBtn, Theme.Accent, 1.5, 0.2)
+makeDraggable(FloatBtn, FloatBtn)
+
+-- Compact Quick-Action Bar (Top-center pills for 1-tap toggle in match)
+local QuickBar = Instance.new("Frame")
+QuickBar.Size = UDim2.fromOffset(296, 32)
+QuickBar.AnchorPoint = Vector2.new(0.5, 0)
+QuickBar.Position = UDim2.new(0.5, 0, 0, 14)
+QuickBar.BackgroundColor3 = Theme.BG
+QuickBar.BackgroundTransparency = 0.15
+QuickBar.Visible = State.QuickBar
+QuickBar.Parent = ScreenGui
+round(QuickBar, 16)
+stroke(QuickBar, Theme.Stroke, 1, 0.3)
+local qLayout = Instance.new("UIListLayout")
+qLayout.FillDirection = Enum.FillDirection.Horizontal
+qLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+qLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+qLayout.Padding = UDim.new(0, 6)
+qLayout.Parent = QuickBar
+
+local function addQuickPill(label, getOn, onClick)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(66, 24)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 11
+    b.Text = label
+    b.AutoButtonColor = false
+    b.Parent = QuickBar
+    round(b, 12)
+    local st = stroke(b, Theme.Stroke, 1, 0.4)
+    local function sync()
+        local on = getOn()
+        b.BackgroundColor3 = on and Theme.Accent or Theme.Card
+        b.TextColor3 = on and Theme.BG or Theme.Muted
+        st.Color = on and Theme.Accent or Theme.Stroke
+    end
+    b.MouseButton1Click:Connect(function() onClick(); sync() end)
+    sync()
+    table.insert(Runtime.UIRefreshers, sync)
+    return sync
+end
+
+-- Main Window (Compact, auto-scaled for Phone & PC)
+local Main = Instance.new("Frame")
+Main.Name = "Main"
+Main.AnchorPoint = Vector2.new(0.5, 0.5)
+Main.Position = UDim2.fromScale(0.5, 0.5)
+Main.Size = UDim2.fromOffset(500, 340)
+Main.BackgroundColor3 = Theme.BG
+Main.ClipsDescendants = true
+Main.Parent = ScreenGui
+round(Main, 16)
+stroke(Main, Theme.Accent, 1.3, 0.45)
+
+local MainScale = Instance.new("UIScale"); MainScale.Parent = Main
+local function fitScale()
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(960, 540)
+    local s = math.min((vp.X - 24) / 500, (vp.Y - 40) / 340, 1.05)
+    MainScale.Scale = math.clamp(s, 0.62, 1.05)
+end
+fitScale()
+
+-- Top Header Bar
+local Header = Instance.new("Frame")
+Header.Size = UDim2.new(1, 0, 0, 42)
+Header.BackgroundColor3 = Theme.Sidebar
+Header.BorderSizePixel = 0
+Header.Parent = Main
+makeDraggable(Header, Main)
+
+local TitleLbl = Instance.new("TextLabel")
+TitleLbl.Size = UDim2.new(0, 180, 1, 0)
+TitleLbl.Position = UDim2.fromOffset(14, 0)
+TitleLbl.BackgroundTransparency = 1
+TitleLbl.Font = Enum.Font.GothamBlack
+TitleLbl.TextSize = 15
+TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+TitleLbl.TextColor3 = Theme.Text
+TitleLbl.Text = "VBL NEXUS  <font color=\"#00EB9B\">v3.1</font>"
+TitleLbl.RichText = true
+TitleLbl.Parent = Header
+
+local StatusBadge = Instance.new("TextLabel")
+StatusBadge.Size = UDim2.new(0, 210, 0, 22)
+StatusBadge.Position = UDim2.new(1, -264, 0.5, -11)
+StatusBadge.BackgroundColor3 = Theme.Card
+StatusBadge.Font = Enum.Font.GothamMedium
+StatusBadge.TextSize = 11
+StatusBadge.TextColor3 = Theme.Accent
+StatusBadge.Text = "● Поиск площадки..."
+StatusBadge.Parent = Header
+round(StatusBadge, 11)
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.fromOffset(28, 28)
+CloseBtn.Position = UDim2.new(1, -36, 0.5, -14)
+CloseBtn.BackgroundColor3 = Theme.Card
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 14
+CloseBtn.TextColor3 = Theme.Muted
+CloseBtn.Text = "—"
+CloseBtn.AutoButtonColor = false
+CloseBtn.Parent = Header
+round(CloseBtn, 8)
+
+local function setMenuVisible(open)
+    Runtime.MenuOpen = open
+    if open then
+        Main.Visible = true
+        fitScale()
+        local targetScale = MainScale.Scale
+        MainScale.Scale = targetScale * 0.92
+        TweenService:Create(MainScale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = targetScale }):Play()
+    else
+        Main.Visible = false
+    end
+end
+FloatBtn.MouseButton1Click:Connect(function() setMenuVisible(not Runtime.MenuOpen) end)
+CloseBtn.MouseButton1Click:Connect(function() setMenuVisible(false) end)
+
+-- Left Sidebar
+local Sidebar = Instance.new("Frame")
+Sidebar.Size = UDim2.new(0, 122, 1, -42)
+Sidebar.Position = UDim2.fromOffset(0, 42)
+Sidebar.BackgroundColor3 = Theme.Sidebar
+Sidebar.BorderSizePixel = 0
+Sidebar.Parent = Main
+local SideLayout = Instance.new("UIListLayout")
+SideLayout.Padding = UDim.new(0, 6)
+SideLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+SideLayout.Parent = Sidebar
+local SidePad = Instance.new("UIPadding"); SidePad.PaddingTop = UDim.new(0, 10); SidePad.Parent = Sidebar
+
+-- Content Container
+local Content = Instance.new("Frame")
+Content.Size = UDim2.new(1, -130, 1, -50)
+Content.Position = UDim2.fromOffset(126, 46)
+Content.BackgroundTransparency = 1
+Content.Parent = Main
+
+local Tabs = {}
+local function switchTab(name)
+    for k, info in pairs(Tabs) do
+        local active = (k == name)
+        info.Page.Visible = active
+        info.Btn.BackgroundColor3 = active and Theme.AccentDim or Theme.Card
+        info.Btn.TextColor3 = active and Theme.Accent or Theme.Muted
+        info.Stroke.Color = active and Theme.Accent or Theme.Stroke
+        info.Stroke.Transparency = active and 0.15 or 0.55
+    end
+end
+
+local function createTab(name, icon)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -14, 0, 36)
+    b.BackgroundColor3 = Theme.Card
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 12
+    b.TextColor3 = Theme.Muted
+    b.Text = icon .. "  " .. name
+    b.AutoButtonColor = false
+    b.Parent = Sidebar
+    round(b, 10)
+    local st = stroke(b, Theme.Stroke, 1, 0.55)
+
+    local page = Instance.new("ScrollingFrame")
+    page.Size = UDim2.fromScale(1, 1)
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0
+    page.ScrollBarThickness = 3
+    page.ScrollBarImageColor3 = Theme.Accent
+    page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    page.CanvasSize = UDim2.new(0, 0, 0, 0)
+    page.Visible = false
+    page.Parent = Content
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 7)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = page
+    local pad = Instance.new("UIPadding")
+    pad.PaddingRight = UDim.new(0, 6); pad.PaddingBottom = UDim.new(0, 10); pad.Parent = page
+
+    Tabs[name] = { Btn = b, Page = page, Stroke = st }
+    b.MouseButton1Click:Connect(function() switchTab(name) end)
+    return page
+end
+
+-- Reusable Clean Controls (Toggle, Slider, Action Button, Cycle Button)
+local function addToggle(page, title, subtitle, getVal, setVal)
+    local row = Instance.new("TextButton")
+    row.Size = UDim2.new(1, 0, 0, subtitle and 48 or 38)
+    row.BackgroundColor3 = Theme.Card
+    row.Text = ""; row.AutoButtonColor = false
+    row.Parent = page
+    round(row, 10); stroke(row, Theme.Stroke, 1, 0.55)
+
+    local t = Instance.new("TextLabel")
+    t.Size = UDim2.new(1, -64, 0, 18)
+    t.Position = UDim2.fromOffset(12, subtitle and 6 or 10)
+    t.BackgroundTransparency = 1; t.Font = Enum.Font.GothamBold; t.TextSize = 12
+    t.TextXAlignment = Enum.TextXAlignment.Left; t.TextColor3 = Theme.Text; t.Text = title
+    t.Parent = row
+
+    if subtitle then
+        local sub = Instance.new("TextLabel")
+        sub.Size = UDim2.new(1, -64, 0, 14)
+        sub.Position = UDim2.fromOffset(12, 26)
+        sub.BackgroundTransparency = 1; sub.Font = Enum.Font.Gotham; sub.TextSize = 10
+        sub.TextXAlignment = Enum.TextXAlignment.Left; sub.TextColor3 = Theme.Muted; sub.Text = subtitle
+        sub.Parent = row
+    end
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.fromOffset(40, 22)
+    track.Position = UDim2.new(1, -50, 0.5, -11)
+    track.BackgroundColor3 = Theme.BG
+    track.Parent = row; round(track, 11)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.fromOffset(16, 16)
+    knob.Position = UDim2.fromOffset(3, 3)
+    knob.BackgroundColor3 = Theme.Muted
+    knob.Parent = track; round(knob, 8)
+
+    local function sync()
+        local on = getVal()
+        track.BackgroundColor3 = on and Theme.Accent or Theme.BG
+        knob.BackgroundColor3 = on and Theme.BG or Theme.Muted
+        knob.Position = on and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3)
+    end
+    row.MouseButton1Click:Connect(function()
+        setVal(not getVal())
+        for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
+    end)
+    sync()
+    table.insert(Runtime.UIRefreshers, sync)
+    return sync
+end
+
+local function addSlider(page, title, minV, maxV, step, getVal, setVal)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(1, 0, 0, 48)
+    card.BackgroundColor3 = Theme.Card
+    card.Parent = page; round(card, 10); stroke(card, Theme.Stroke, 1, 0.55)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -70, 0, 18); lbl.Position = UDim2.fromOffset(12, 6)
+    lbl.BackgroundTransparency = 1; lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 11
+    lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.TextColor3 = Theme.Text; lbl.Text = title
+    lbl.Parent = card
+
+    local valLbl = Instance.new("TextLabel")
+    valLbl.Size = UDim2.new(0, 56, 0, 18); valLbl.Position = UDim2.new(1, -66, 0, 6)
+    valLbl.BackgroundTransparency = 1; valLbl.Font = Enum.Font.GothamBold; valLbl.TextSize = 11
+    valLbl.TextXAlignment = Enum.TextXAlignment.Right; valLbl.TextColor3 = Theme.Accent
+    valLbl.Parent = card
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(1, -24, 0, 8); bar.Position = UDim2.fromOffset(12, 31)
+    bar.BackgroundColor3 = Theme.BG; bar.Parent = card; round(bar, 4)
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.fromScale(0, 1); fill.BackgroundColor3 = Theme.Accent; fill.Parent = bar; round(fill, 4)
+
+    local function updateVisual()
+        local v = getVal()
+        local frac = math.clamp((v - minV) / math.max(0.001, maxV - minV), 0, 1)
+        fill.Size = UDim2.fromScale(frac, 1)
+        valLbl.Text = step < 1 and string.format("%.1f", v) or tostring(math.floor(v + 0.5))
+    end
+    local dragging = false
+    local function setFromX(x)
+        local frac = math.clamp((x - bar.AbsolutePosition.X) / math.max(1, bar.AbsoluteSize.X), 0, 1)
+        local raw = minV + (maxV - minV) * frac
+        local snapped = math.floor(raw / step + 0.5) * step
+        setVal(math.clamp(snapped, minV, maxV))
+        updateVisual()
+    end
+    bar.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            dragging = true; setFromX(inp.Position.X)
+        end
+    end)
+    trackConn(UserInputService.InputChanged:Connect(function(inp)
+        if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+            setFromX(inp.Position.X)
+        end
+    end))
+    trackConn(UserInputService.InputEnded:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end))
+    updateVisual()
+end
+
+local function addButtonRow(page, buttons)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 34); row.BackgroundTransparency = 1; row.Parent = page
+    local n = #buttons
+    for i, def in ipairs(buttons) do
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(1 / n, -4, 1, 0)
+        b.Position = UDim2.new((i - 1) / n, 2, 0, 0)
+        b.BackgroundColor3 = def.Color or Theme.Card
+        b.Font = Enum.Font.GothamBold; b.TextSize = 11
+        b.TextColor3 = def.TextColor or Theme.Text; b.Text = def.Text
+        b.AutoButtonColor = false; b.Parent = row
+        round(b, 9); stroke(b, Theme.Stroke, 1, 0.45)
+        b.MouseButton1Click:Connect(function() def.OnClick(b) end)
+    end
+end
+
+---------------------------------------------------------------------
+-- Build Tabs
+---------------------------------------------------------------------
+local TabCombat = createTab("Удары", "◎")
+local TabESP    = createTab("ESP", "◈")
+local TabVisual = createTab("Визуал", "✦")
+local TabMove   = createTab("Движ", "⚡")
+
+-- Live Dashboard Card on Tab 1
+local DashCard = Instance.new("TextLabel")
+DashCard.Size = UDim2.new(1, 0, 0, 52)
+DashCard.BackgroundColor3 = Theme.AccentDim
+DashCard.BackgroundTransparency = 0.35
+DashCard.Font = Enum.Font.GothamBold; DashCard.TextSize = 11
+DashCard.TextColor3 = Theme.Text; DashCard.TextWrapped = true
+DashCard.Text = "Площадка: поиск... | Кнопка SET: проверка..."
+DashCard.Parent = TabCombat
+round(DashCard, 10); stroke(DashCard, Theme.Accent, 1, 0.45)
+
+addToggle(TabCombat, "Auto Corner  (G)", "Поворачивает тело в угол при прыжке (камера стоит)",
+    function() return State.AutoCorner end,
+    function(v) State.AutoCorner = v; if v and not State.CourtLocked then detectCourt(true) end end)
+
+addToggle(TabCombat, "Auto Tilt (наклон удара)", "Добавляет наклон тела в воздухе как на видео",
+    function() return State.AutoTilt end,
+    function(v) State.AutoTilt = v end)
+
+local Modes = { "Pixel Mix", "Pixel Corner", "Auto Smart", "Demon Cut", "Line Shot", "Cross Cut", "Left", "Right" }
+addButtonRow(TabCombat, {
+    {
+        Text = "Режим: " .. State.CornerMode,
+        Color = Theme.Accent,
+        TextColor = Theme.BG,
+        OnClick = function(btn)
+            local idx = (table.find(Modes, State.CornerMode) or 1) % #Modes + 1
+            State.CornerMode = Modes[idx]
+            btn.Text = "Режим: " .. State.CornerMode
+            Runtime.LockedCorner = nil
+        end,
+    },
+    {
+        Text = "Тильт: " .. State.TiltMode,
+        OnClick = function(btn)
+            local tModes = { "Авто", "В угол A/D", "Вниз S", "Вглубь W" }
+            local idx = (table.find(tModes, State.TiltMode) or 1) % #tModes + 1
+            State.TiltMode = tModes[idx]
+            btn.Text = "Тильт: " .. State.TiltMode
+        end,
+    },
+})
+
+addButtonRow(TabCombat, {
+    {
+        Text = "Сетка (я тут)",
+        Color = Theme.AccentDim,
+        TextColor = Theme.Accent,
+        OnClick = function() setCourtManualHere() end,
+    },
+    {
+        Text = "Авто-поле",
+        OnClick = function() Runtime.ManualCourt = false; detectCourt(true); Runtime.CourtFlashUntil = os.clock() + 4.0 end,
+    },
+    {
+        Text = "Повернуть 90°",
+        OnClick = function()
+            State.FieldNormal = Vector3.new(-State.FieldNormal.Z, 0, State.FieldNormal.X).Unit
+            Runtime.LockedCorner = nil
+            Runtime.CourtFlashUntil = os.clock() + 5.0
+        end,
+    },
+})
+
+addButtonRow(TabCombat, {
+    { Text = "Ш −", OnClick = function() State.FieldWidth = math.max(26, State.FieldWidth - 4); Runtime.CourtFlashUntil = os.clock() + 4 end },
+    { Text = "Ш +", OnClick = function() State.FieldWidth = math.min(80, State.FieldWidth + 4); Runtime.CourtFlashUntil = os.clock() + 4 end },
+    { Text = "Д −", OnClick = function() State.FieldLength = math.max(48, State.FieldLength - 4); Runtime.CourtFlashUntil = os.clock() + 4 end },
+    { Text = "Д +", OnClick = function() State.FieldLength = math.min(130, State.FieldLength + 4); Runtime.CourtFlashUntil = os.clock() + 4 end },
+    {
+        Text = "Тест SET",
+        Color = Theme.CardHover,
+        TextColor = Theme.Cyan,
+        OnClick = function(btn)
+            local ch = LocalPlayer.Character
+            local rt = ch and ch:FindFirstChild("HumanoidRootPart")
+            local hm = ch and ch:FindFirstChildOfClass("Humanoid")
+            local ok = (hm and rt) and triggerSetOnce(hm, rt) or false
+            btn.Text = ok and "SET ✓" or "SET ✕"
+            task.delay(1.2, function() if btn and btn.Parent then btn.Text = "Тест SET" end end)
+        end,
+    },
+})
+
+addToggle(TabCombat, "Auto Set  (F)  •  Только на земле", "Просто жмёт кнопку SET когда мяч летит (без клавиш ПК на тел.)",
+    function() return State.AutoSet end,
+    function(v) State.AutoSet = v; Runtime.HasSetFlight = false end)
+
+addToggle(TabCombat, "Авто Shift Lock (опционально)", "ВКЛ = поворачивает камеру с Shift Lock; ВЫКЛ = камера стоит",
+    function() return State.AutoShiftLock end,
+    function(v) State.AutoShiftLock = v; if not v then releaseShiftLock() end end)
+
+addToggle(TabCombat, "Плавный поворот (Smooth)", "ВЫКЛ = мгновенный точный поворот при ударе",
+    function() return State.SmoothTurn end,
+    function(v) State.SmoothTurn = v end)
+
+addSlider(TabCombat, "Дистанция удара (HitRange)", 10, 28, 1,
+    function() return State.HitRange end, function(v) State.HitRange = v end)
+addSlider(TabCombat, "Отступ Pixel Corner (стады)", 1.5, 5.0, 0.1,
+    function() return State.PixelMargin end, function(v) State.PixelMargin = v end)
+addSlider(TabCombat, "Дальность Auto Set", 8, 24, 1,
+    function() return State.SetRange end, function(v) State.SetRange = v end)
+
+-- Tab 2: ESP & Guides
+addToggle(TabESP, "Линия цели удара", "Показывает выбранный угол и траекторию",
+    function() return State.AimGuide end, function(v) State.AimGuide = v end)
+addToggle(TabESP, "Показать разметку поля (3D)", "Отображает границы поставленного поля и сетку",
+    function() return State.ShowCourtBox end, function(v) State.ShowCourtBox = v end)
+addToggle(TabESP, "Место падения мяча (In/Out)", "Голубой = в поле, Красный = АУТ",
+    function() return State.LandingRing end, function(v) State.LandingRing = v end)
+addToggle(TabESP, "Зелёная подсветка игроков (ESP)", "Неоновый контур игроков как на видео",
+    function() return State.PlayerESP end, function(v) State.PlayerESP = v; refreshAllPlayerESP() end)
+addToggle(TabESP, "Подсветка мяча (Neon Glow)", "Выделяет мяч ярким неоновым контуром",
+    function() return State.BallGlow end,
+    function(v)
+        State.BallGlow = v
+        for _, part in pairs(Runtime.ActiveBalls) do applyBallVisuals(part) end
+    end)
+addToggle(TabESP, "Верхняя панель быстрых кнопок", "CORNER / TILT / SET / ПОЛЕ поверх экрана",
+    function() return State.QuickBar end, function(v) State.QuickBar = v; QuickBar.Visible = v end)
+
+-- Tab 3: Visuals (Avatar + Game Assets Scanner)
+addToggle(TabVisual, "Headless (визуально)", nil,
+    function() return State.Headless end, function(v) State.Headless = v; refreshAvatarVisuals() end)
+addToggle(TabVisual, "Korblox Right (визуально)", nil,
+    function() return State.KorbloxR end, function(v) State.KorbloxR = v; refreshAvatarVisuals() end)
+addToggle(TabVisual, "Emerald Halo (нимб)", nil,
+    function() return State.Halo end, function(v) State.Halo = v; refreshAvatarVisuals() end)
+
+local ScanListFrame = Instance.new("Frame")
+ScanListFrame.Size = UDim2.new(1, 0, 0, 0)
+ScanListFrame.AutomaticSize = Enum.AutomaticSize.Y
+ScanListFrame.BackgroundTransparency = 1
+ScanListFrame.Parent = TabVisual
+local ScanLayout = Instance.new("UIListLayout"); ScanLayout.Padding = UDim.new(0, 5); ScanLayout.Parent = ScanListFrame
+
+local function rebuildScanList()
+    for _, c in ipairs(ScanListFrame:GetChildren()) do
+        if c:IsA("GuiObject") then c:Destroy() end
+    end
+    for i = 1, math.min(#Runtime.ScoreTemplates, 18) do
+        local tmpl = Runtime.ScoreTemplates[i]
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(1, 0, 0, 30); b.BackgroundColor3 = Theme.Card
+        b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.TextColor3 = Theme.Accent
+        b.Text = "✦ Goal FX: " .. tmpl.Name; b.AutoButtonColor = false; b.Parent = ScanListFrame
+        round(b, 8); stroke(b, Theme.Stroke, 1, 0.5)
+        b.MouseButton1Click:Connect(function()
+            State.SelectedScoreFX = tmpl
+            local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+            if root then playScoreFXAt(root.Position + Vector3.new(0, 2, 0)) end
+        end)
+    end
+    for i = 1, math.min(#Runtime.BallTemplates, 18) do
+        local tmpl = Runtime.BallTemplates[i]
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(1, 0, 0, 30); b.BackgroundColor3 = Theme.Card
+        b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.TextColor3 = Theme.Cyan
+        b.Text = "◉ Ball Skin: " .. tmpl.Name; b.AutoButtonColor = false; b.Parent = ScanListFrame
+        round(b, 8); stroke(b, Theme.Stroke, 1, 0.5)
+        b.MouseButton1Click:Connect(function()
+            State.SelectedBallSkin = tmpl
+            for _, part in pairs(Runtime.ActiveBalls) do applyBallVisuals(part) end
+        end)
+    end
+end
+
+addButtonRow(TabVisual, {
+    {
+        Text = "Сканировать скины и Goal FX",
+        Color = Theme.Accent,
+        TextColor = Theme.BG,
+        OnClick = function(btn)
+            local ns, nb = scanGameAssets()
+            btn.Text = string.format("Найдено: %d FX / %d мячей", ns, nb)
+            rebuildScanList()
+        end,
+    },
+    {
+        Text = "Сбросить визуал",
+        OnClick = function()
+            State.SelectedScoreFX = nil; State.SelectedBallSkin = nil
+            State.Headless = false; State.KorbloxR = false; State.Halo = false
+            refreshAvatarVisuals()
+            for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
+        end,
+    },
+})
+
+-- Tab 4: Movement & Performance
+addToggle(TabMove, "Auto Jump к мячу", "Авто-прыжок, когда мяч над тобой в радиусе удара",
+    function() return State.AutoJump end, function(v) State.AutoJump = v end)
+addToggle(TabMove, "Ускорение бега (WalkSpeed)", nil,
+    function() return State.CustomSpeed end,
+    function(v)
+        State.CustomSpeed = v
+        local h = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if h and not v then h.WalkSpeed = 16 end
+    end)
+addSlider(TabMove, "Скорость бега", 16, 40, 1,
+    function() return State.WalkSpeed end, function(v) State.WalkSpeed = v end)
+addToggle(TabMove, "Высота прыжка (JumpPower)", nil,
+    function() return State.CustomJump end,
+    function(v)
+        State.CustomJump = v
+        local h = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        if h and not v then h.JumpPower = 50 end
+    end)
+addSlider(TabMove, "Сила прыжка", 50, 100, 1,
+    function() return State.JumpPower end, function(v) State.JumpPower = v end)
+
+addButtonRow(TabMove, {
+    {
+        Text = "Буст FPS (убрать тени)",
+        OnClick = function(btn)
+            State.LowGFX = true
+            pcall(function()
+                local L = game:GetService("Lighting")
+                L.GlobalShadows = false
+                L.FogEnd = 1e6
+                settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+            end)
+            btn.Text = "FPS Буст: ВКЛ"
+        end,
+    },
+    {
+        Text = "Выгрузить скрипт",
+        Color = Theme.Danger,
+        TextColor = Theme.Text,
+        OnClick = function() pcall(env.__VBLHubCleanup) end,
+    },
+})
+
+-- Wire Top Quick Bar Pills
+addQuickPill("CORNER", function() return State.AutoCorner end, function()
+    State.AutoCorner = not State.AutoCorner
+    if State.AutoCorner and not State.CourtLocked then detectCourt(true) end
+    for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
+end)
+addQuickPill("TILT", function() return State.AutoTilt end, function()
+    State.AutoTilt = not State.AutoTilt
+    for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
+end)
+addQuickPill("SET", function() return State.AutoSet end, function()
+    State.AutoSet = not State.AutoSet
+    Runtime.HasSetFlight = false
+    for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
+end)
+addQuickPill("ПОЛЕ", function() return State.CourtLocked end, function()
+    setCourtManualHere()
+    for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
+end)
+
+switchTab("Удары")
+detectCourt(true)
+
+---------------------------------------------------------------------
+-- Main Lightweight Heartbeat Loop
+---------------------------------------------------------------------
+trackConn(RunService.Heartbeat:Connect(function()
+    local now = os.clock()
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not root or not hum or hum.Health <= 0 then
+        Runtime.AimDir = nil; Runtime.TiltDir = nil
+        drawArc(AimArc); drawArc(BallArc)
+        TargetDot.Visible = false; LandingRing.Visible = false
+        releaseShiftLock()
+        return
+    end
+
+    if State.CustomSpeed and hum.WalkSpeed ~= State.WalkSpeed then hum.WalkSpeed = State.WalkSpeed end
+    if State.CustomJump then
+        hum.UseJumpPower = true
+        if hum.JumpPower ~= State.JumpPower then hum.JumpPower = State.JumpPower end
+    end
+
+    -- Auto-rescan court every 2.5s if not locked yet
+    if not State.CourtLocked and (now - Runtime.LastCourtScan) >= 2.5 then
+        detectCourt(false)
+    elseif State.CourtLocked and not Runtime.ManualCourt and not isWithinCourt(root.Position, 24) then
+        State.CourtLocked = false
+        State.CourtSource = "Поиск..."
+    end
+
+    local ball, ballDist = getClosestBall(root.Position)
+    local humState = hum:GetState()
+    local isAirborne = (humState == Enum.HumanoidStateType.Jumping or humState == Enum.HumanoidStateType.Freefall)
+
+    -- Show 3D court box while toggled ON or for 5s after setting/tuning court
+    updateCourtBoxVisual(State.ShowCourtBox or now <= Runtime.CourtFlashUntil)
+
+    -- Reset Auto Set flight latch when ball flies away or launches upward after set
+    if ball then
+        if Runtime.SetBall ~= ball then
+            Runtime.SetBall = ball
+            Runtime.HasSetFlight = false
+        elseif Runtime.HasSetFlight and (ballDist > (State.SetRange + 5)
+            or (ball.AssemblyLinearVelocity.Y > 18 and (now - Runtime.LastSetClock) > 0.45)) then
+            Runtime.HasSetFlight = false
+        end
+    end
+
+    -- Landing ring & In/Out arc
+    if ball and State.LandingRing then
+        local fy = State.CourtLocked and State.FloorY or (root.Position.Y - 3)
+        local land, eta, r = predictLanding(ball, fy)
+        if land then
+            local col = (State.CourtLocked and not isInBounds(land)) and Theme.Danger or Theme.Cyan
+            LandingRing.Visible = true
+            LandingRing.Color3 = col
+            LandingRing.CFrame = CFrame.new(land + Vector3.new(0, 0.08, 0)) * CFrame.Angles(math.rad(90), 0, 0)
+            drawArc(BallArc, ball.Position, land + Vector3.new(0, r, 0), workspace.Gravity * eta * eta / 8, col)
+        else
+            LandingRing.Visible = false
+            drawArc(BallArc)
+        end
+    else
+        LandingRing.Visible = false
+        drawArc(BallArc)
+    end
+
+    -- Auto Jump
+    if ball and State.AutoJump and not isAirborne and (now - Runtime.LastJumpClock) > 0.6 then
+        local dy = ball.Position.Y - root.Position.Y
+        if ballDist <= State.HitRange and dy >= 4 and dy <= 18 then
+            Runtime.LastJumpClock = now
+            hum.Jump = true
+        end
+    end
+
+    -- Auto Set (strictly grounded, simply presses SET button when ball flies into range)
+    local grounded = isGroundedForSet(hum, root, now)
+    if State.AutoSet and grounded and not isAirborne and ball then
+        local rel = ball.Position - root.Position
+        local vel = ball.AssemblyLinearVelocity - root.AssemblyLinearVelocity
+        local leadT = math.clamp(-rel:Dot(vel) / math.max(vel:Dot(vel), 0.01), 0, 0.12)
+        local predDist = (rel + vel * leadT).Magnitude
+        local inRange = (ballDist <= State.SetRange) or (predDist <= State.SetRange)
+        local reachable = inRange and rel.Y > -3.5 and rel.Y < 15.0
+        if reachable and not Runtime.HasSetFlight and (now - Runtime.LastSetClock) > 0.35 then
+            Runtime.LastSetClock = now
+            Runtime.HasSetFlight = triggerSetOnce(hum, root)
+        end
+    end
+
+    -- Auto Corner + Auto Tilt (Steady Camera by default, Multi-Side based on placed court)
+    local spikeActive = false
+    if State.AutoCorner then
+        local justJumped = isAirborne and not Runtime.WasAirborne
+        if not Runtime.LockedCorner or justJumped or (not isAirborne and (now - Runtime.LastHudUpdate) >= 0.25) then
+            local target, powerStyle, cornerName, cornerSide = computeCornerTarget(root.Position, justJumped)
+            Runtime.LockedCorner = target
+            Runtime.IsPowerStyle = powerStyle
+            Runtime.LockedCornerName = cornerName or ""
+            Runtime.LockedCornerSide = cornerSide or 1
+        end
+        Runtime.WasAirborne = isAirborne
+
+        local target = Runtime.LockedCorner
+        local ballNearAir = isAirborne and ((ball and ballDist <= (State.HitRange + 14)) or (not ball))
+        if ballNearAir then
+            Runtime.SpikeHoldUntil = now + 0.22
+        end
+        spikeActive = isAirborne or (now <= Runtime.SpikeHoldUntil)
+
+        if target and State.AimGuide then
+            local from = (ball and ballDist <= 22) and ball.Position or (root.Position + Vector3.new(0, 3.6, 0))
+            local spotPos = Vector3.new(target.X, State.FloorY + 0.08, target.Z)
+            TargetDot.Visible = true
+            TargetDot.Color3 = spikeActive and Theme.Accent or Color3.fromRGB(255, 205, 70)
+            TargetDot.CFrame = CFrame.new(spotPos) * CFrame.Angles(math.rad(90), 0, 0)
+            drawArc(AimArc, from, spotPos, math.clamp((spotPos - from).Magnitude * 0.08, 1.5, 7), TargetDot.Color3)
+        else
+            TargetDot.Visible = false
+            drawArc(AimArc)
+        end
+
+        if spikeActive and target then
+            local origin = (ball and ballDist <= 22) and ball.Position or root.Position
+            local flat = Vector3.new(target.X - origin.X, 0, target.Z - origin.Z)
+            local distToTgt = flat.Magnitude
+            if distToTgt > 0.5 then
+                local dir = flat.Unit
+                local rightDir = Vector3.new(-dir.Z, 0, dir.X)
+                Runtime.AimDir = dir
+                Runtime.UseCamAim = State.AutoShiftLock
+                if State.AutoTilt then
+                    local tMode = State.TiltMode
+                    local sideVec = rightDir * (Runtime.LockedCornerSide or 1)
+                    local tilt
+                    if tMode == "Вниз S" then
+                        tilt = -dir
+                    elseif tMode == "Вглубь W" then
+                        tilt = dir
+                    elseif tMode == "В угол A/D" then
+                        tilt = sideVec
+                    else
+                        -- Smart Auto Tilt: S-dip near net/short/power, A/D angled lean mid-court, W-push backrow!
+                        local nearNet = State.CourtLocked and math.abs(courtSide(root.Position)) <= 13
+                        if distToTgt < 26 or nearNet or Runtime.IsPowerStyle then
+                            tilt = (-dir * 0.72 + sideVec * 0.68)
+                        elseif distToTgt > 38 then
+                            tilt = (dir * 0.75 + sideVec * 0.65)
+                        else
+                            tilt = (sideVec * 0.85 - dir * 0.35)
+                        end
+                    end
+                    Runtime.TiltDir = tilt.Magnitude > 0.05 and tilt.Unit or dir
+                else
+                    Runtime.TiltDir = nil
+                end
+                setShiftLock(State.AutoShiftLock)
+            end
+        end
+    else
+        Runtime.WasAirborne = false
+        Runtime.LockedCorner = nil
+        TargetDot.Visible = false
+        drawArc(AimArc)
+    end
+
+    if not spikeActive then
+        Runtime.AimDir = nil
+        Runtime.TiltDir = nil
+        setShiftLock(false)
+        if Runtime.TurnedHum == hum then
+            hum.AutoRotate = true
+            Runtime.TurnedHum = nil
+        end
+    end
+
+    -- Update HUD status every 0.25s (zero allocations when closed)
+    if (now - Runtime.LastHudUpdate) >= 0.25 then
+        Runtime.LastHudUpdate = now
+        if Runtime.MenuOpen then
+            fitScale()
+            local setStatus = UserInputService.TouchEnabled
+                and (findMobileSetBtn() and "Кнопка SET ✓" or "SET не найдена")
+                or "ПКМ (RMB)"
+            local ballTxt = ball and string.format("Мяч: %d ст", math.floor(ballDist + 0.5)) or "Нет мяча"
+            StatusBadge.Text = "● " .. State.CourtSource .. "  •  " .. ballTxt
+            DashCard.Text = string.format(
+                "Поле: %s (%.0f×%.0f)  •  Цель: %s\nAuto Set: %s  •  Тильт: %s  •  Режим: %s",
+                State.CourtSource, State.FieldWidth, State.FieldLength,
+                Runtime.LockedCornerName ~= "" and Runtime.LockedCornerName or "—",
+                setStatus, State.AutoTilt and State.TiltMode or "ВЫКЛ", State.CornerMode
+            )
+        end
+    end
+end))
+
+-- Keyboard Hotkeys (PC)
+trackConn(UserInputService.InputBegan:Connect(function(inp, gp)
+    if gp then return end
+    if inp.KeyCode == State.ToggleKey then
+        setMenuVisible(not Runtime.MenuOpen)
+    elseif inp.KeyCode == State.CornerKey then
+        State.AutoCorner = not State.AutoCorner
+        if State.AutoCorner and not State.CourtLocked then detectCourt(true) end
+        for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
+    elseif inp.KeyCode == State.SetKey then
+        State.AutoSet = not State.AutoSet
+        Runtime.HasSetFlight = false
+        for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
+    end
+end))
