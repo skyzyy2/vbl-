@@ -1,4 +1,4 @@
--- VBL HUB 25 | Shift Lock corners (no 360) + smart grounded set
+-- VBL HUB 26 | Auto ShiftLock on spike + accurate corners + clean mobile Auto Set
 -- Client-side direction estimates only. No server-side strike parameters are available.
 -- Optional numeric attributes on the floor/net: PlayableWidth and PlayableLength (studs).
 -- Optional player attributes: SpikeDepthScale, SpikeWidthScale (0.25..1).
@@ -318,16 +318,42 @@ local function trimLower(str)
     return string.lower((string.gsub(str or "", "^%s*(.-)%s*$", "%1")))
 end
 
+local function isGuiObjectVisible(obj)
+    if not obj or not obj.Parent then return false end
+    if obj:IsA("GuiObject") then
+        local sz = obj.AbsoluteSize
+        if sz.X <= 4 or sz.Y <= 4 then return false end
+    end
+    local cur = obj
+    while cur and cur ~= PlayerGui do
+        if cur:IsA("ScreenGui") then
+            return cur.Enabled and cur.Name ~= UI_NAME and cur.Name ~= "VBLHubV24"
+        elseif cur:IsA("GuiObject") then
+            if not cur.Visible then return false end
+        end
+        cur = cur.Parent
+    end
+    return false
+end
+
 local function findPlayerGuiButton(matchKeywords, excludeKeywords)
+    local bestBtn, bestScore = nil, 0
     for _, gui in ipairs(PlayerGui:GetChildren()) do
-        if gui:IsA("ScreenGui") and gui.Name ~= UI_NAME and gui.Enabled then
+        if gui:IsA("ScreenGui") and gui.Name ~= UI_NAME and gui.Name ~= "VBLHubV24" and gui.Enabled then
+            local guiLower = trimLower(gui.Name)
+            local guiBonus = (string.find(guiLower, "mobile", 1, true)
+                or string.find(guiLower, "touch", 1, true)
+                or string.find(guiLower, "control", 1, true)
+                or string.find(guiLower, "action", 1, true)
+                or string.find(guiLower, "hud", 1, true)
+                or string.find(guiLower, "game", 1, true)) and 2 or 0
             for _, desc in ipairs(gui:GetDescendants()) do
-                if desc:IsA("GuiButton") and desc.Visible then
+                if desc:IsA("GuiButton") and desc.Visible and isGuiObjectVisible(desc) then
                     local btnName = trimLower(desc.Name)
                     local parentName = desc.Parent and trimLower(desc.Parent.Name) or ""
                     local lbl = desc:FindFirstChildWhichIsA("TextLabel", true)
                     local lblText = desc:IsA("TextButton") and trimLower(desc.Text) or ""
-                    if lblText=="" and lbl then lblText=trimLower(lbl.Text) end
+                    if lblText == "" and lbl then lblText = trimLower(lbl.Text) end
 
                     local excluded = false
                     for _, ex in ipairs(excludeKeywords) do
@@ -336,103 +362,191 @@ local function findPlayerGuiButton(matchKeywords, excludeKeywords)
                         end
                     end
                     if not excluded then
+                        local score = 0
                         for _, kw in ipairs(matchKeywords) do
-                            if btnName == kw or parentName == kw or lblText == kw
-                                or string.find(btnName, kw, 1, true) or string.find(parentName, kw, 1, true) then
-                                return desc
+                            if btnName == kw or lblText == kw then
+                                score = math.max(score, 10 + guiBonus)
+                            elseif parentName == kw then
+                                score = math.max(score, 8 + guiBonus)
+                            elseif string.find(btnName, "%f[%a]" .. kw .. "%f[%A]") or string.find(lblText, "%f[%a]" .. kw .. "%f[%A]") then
+                                score = math.max(score, 6 + guiBonus)
+                            elseif string.find(btnName, kw, 1, true) or string.find(parentName, kw, 1, true) or string.find(lblText, kw, 1, true) then
+                                score = math.max(score, 3 + guiBonus)
                             end
+                        end
+                        if score > bestScore then
+                            bestScore = score
+                            bestBtn = desc
                         end
                     end
                 end
             end
         end
     end
-    return nil
+    return bestBtn
 end
 
 local function fireGuiButton(btn)
-    if not btn then return false end
-    -- One activation path per pass.
-    if VirtualInputManager then
-        local pos = btn.AbsolutePosition + btn.AbsoluteSize * .5
-        local ok = pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
-            VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
-        end)
-        if ok then return true end
+    if not btn or not btn.Parent then return false end
+    -- Prefer exact connected Lua signal on mobile/Delta (zero GuiInset misses, zero double-toggle).
+    if type(getconnections) == "function" then
+        local function fireSig(sig)
+            local okC, conns = pcall(getconnections, sig)
+            if okC and type(conns) == "table" and #conns > 0 then
+                if type(firesignal) == "function" then
+                    if pcall(firesignal, sig) then return true end
+                end
+                local fired = false
+                for _, c in ipairs(conns) do
+                    if pcall(function() c:Fire() end) then fired = true end
+                end
+                if fired then return true end
+            end
+            return false
+        end
+        if fireSig(btn.Activated) then return true end
+        if fireSig(btn.MouseButton1Click) then return true end
+        if fireSig(btn.MouseButton1Down) then
+            task.delay(0.035, function()
+                if btn and btn.Parent then fireSig(btn.MouseButton1Up) end
+            end)
+            return true
+        end
+    elseif type(firesignal) == "function" then
+        if pcall(firesignal, btn.Activated) then return true end
     end
-    if type(firesignal) == "function" then
-        return pcall(function() firesignal(btn.Activated) end)
+    -- Fallback: VirtualInputManager with proper GuiService topbar inset.
+    if VirtualInputManager then
+        local okGS, GuiService = pcall(function() return game:GetService("GuiService") end)
+        local sg = btn:FindFirstAncestorOfClass("ScreenGui")
+        local inset = (okGS and GuiService and sg and not sg.IgnoreGuiInset) and GuiService:GetGuiInset() or Vector2.zero
+        local pos = btn.AbsolutePosition + btn.AbsoluteSize * 0.5 + inset
+        return pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
+            task.delay(0.035, function()
+                pcall(function()
+                    VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
+                end)
+            end)
+        end)
     end
     return false
 end
 
 local function findMobileSetButton()
-    if cachedMobileSetBtn and cachedMobileSetBtn.Parent and cachedMobileSetBtn.Visible then
+    if cachedMobileSetBtn and isGuiObjectVisible(cachedMobileSetBtn) then
         return cachedMobileSetBtn
     end
-    cachedMobileSetBtn = findPlayerGuiButton({ "set", "setbtn", "set_btn", "setbutton", "toss" }, { "setting", "reset", "preset", "asset" })
+    cachedMobileSetBtn = findPlayerGuiButton(
+        { "set", "setbtn", "set_btn", "setbutton", "toss" },
+        { "setting", "reset", "preset", "asset", "offset", "setkey", "setbind", "shop", "buy", "equip", "close", "menu", "lobby" }
+    )
     return cachedMobileSetBtn
 end
 
 local function findMobileShiftLockButton()
-    if cachedShiftLockBtn and cachedShiftLockBtn.Parent and cachedShiftLockBtn.Visible then
+    if cachedShiftLockBtn and isGuiObjectVisible(cachedShiftLockBtn) then
         return cachedShiftLockBtn
     end
-    cachedShiftLockBtn = findPlayerGuiButton({ "shiftlock", "shift_lock", "mouselock", "shift lock" }, { "unlock", "block", "clock" })
+    cachedShiftLockBtn = findPlayerGuiButton(
+        { "shiftlock", "shift_lock", "mouselock", "shift lock", "cameralock", "camera_lock", "lock" },
+        { "unlock", "block", "clock", "roblox", "menu", "shop", "close", "buy", "locked", "lockon" }
+    )
     return cachedShiftLockBtn
 end
 
--- Optional native toggle. Never toggle a pre-existing lock or use a blind mobile tap.
+-- Auto ShiftLock controller: turns ShiftLock ON automatically on spike and restores when done.
 local function nativeState(btn)
-    if btn and not btn.Parent then return nil end
-    for _,obj in ipairs({btn or LocalPlayer,LocalPlayer,LocalPlayer.Character}) do
-        for _,k in ipairs({"ShiftLockEnabled","ShiftLocked","IsShiftLocked","MouseLocked","IsLocked","Toggled"}) do
-            if obj==btn or (k~="IsLocked" and k~="Toggled") then
-                local val=obj:GetAttribute(k)
-                if type(val)=="boolean" then return val end
-                local flag=obj:FindFirstChild(k)
-                if flag and flag:IsA("BoolValue") then return flag.Value end
+    if btn and not btn.Parent then btn = nil end
+    for _, obj in ipairs({ btn or LocalPlayer, LocalPlayer, LocalPlayer.Character }) do
+        if obj then
+            for _, k in ipairs({ "ShiftLockEnabled", "ShiftLocked", "IsShiftLocked", "MouseLocked", "IsLocked", "Toggled" }) do
+                if obj == btn or (k ~= "IsLocked" and k ~= "Toggled") then
+                    local val = obj:GetAttribute(k)
+                    if type(val) == "boolean" then return val end
+                    local flag = obj:FindFirstChild(k)
+                    if flag and flag:IsA("BoolValue") then return flag.Value end
+                end
             end
         end
     end
-    local ok,enabled=pcall(function()
-        return UserSettings():GetService("UserGameSettings").RotationType==Enum.RotationType.CameraRelative
+    if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+        return true
+    end
+    local ok, enabled = pcall(function()
+        return UserSettings():GetService("UserGameSettings").RotationType == Enum.RotationType.CameraRelative
     end)
-    if ok and (enabled or not btn) then return enabled end
-    return nil
+    if ok then return enabled end
+    return false
 end
+
+local function setCameraRelativeLock(enabled)
+    return pcall(function()
+        local ugs = UserSettings():GetService("UserGameSettings")
+        ugs.RotationType = enabled and Enum.RotationType.CameraRelative or Enum.RotationType.MovementRelative
+    end)
+end
+
 local function pressLock(btn)
     if btn then return fireGuiButton(btn) end
     if not VirtualInputManager then return false end
     return pcall(function()
-        VirtualInputManager:SendKeyEvent(true,Enum.KeyCode.LeftShift,false,game)
-        VirtualInputManager:SendKeyEvent(false,Enum.KeyCode.LeftShift,false,game)
+        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.LeftShift, false, game)
+        task.delay(0.03, function()
+            pcall(function()
+                VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.LeftShift, false, game)
+            end)
+        end)
     end)
 end
+
 function lock.release()
     if not lock.active then return end
-    lock.active=false
-    if lock.sent and nativeState(lock.btn)==true then pressLock(lock.btn) end
-    lock.btn,lock.sent=nil,nil
+    lock.active = false
+    if lock.forcedUGS then
+        setCameraRelativeLock(false)
+    end
+    if lock.sent and nativeState(lock.btn) == true then
+        pressLock(lock.btn)
+    end
+    lock.btn, lock.sent, lock.forcedUGS = nil, nil, nil
 end
+
 local function setShiftLockActive(active)
     if not active or not State.AutoLock or not lock.focused or UserInputService:GetFocusedTextBox() then
         lock.release()
-        lock.retry=nil
+        lock.retry = nil
         return
     end
-    if lock.active or (lock.retry and os.clock()<lock.retry) then return end
-    lock.retry=os.clock()+.18
-    local btn=UserInputService.TouchEnabled and findMobileShiftLockButton() or nil
-    if not btn and not UserInputService.KeyboardEnabled then return end
-    if not btn and UserInputService.MouseBehavior==Enum.MouseBehavior.LockCenter then return end
-    local state=nativeState(btn)
-    if state==true then lock.active=true;return end
-    if state==nil or UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
-        or UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then return end
-    if pressLock(btn) then
-        lock.btn=btn;lock.sent=true;lock.active=true
+    if lock.active then
+        if lock.forcedUGS then setCameraRelativeLock(true) end
+        return
+    end
+    if lock.retry and os.clock() < lock.retry then return end
+    lock.retry = os.clock() + 0.12
+    local btn = UserInputService.TouchEnabled and findMobileShiftLockButton() or nil
+    local state = nativeState(btn)
+    if state == true then
+        -- User already had ShiftLock enabled manually; respect it and don't turn it off on release.
+        lock.active = true; lock.sent = false; lock.forcedUGS = false
+        return
+    end
+    if UserInputService.TouchEnabled then
+        if btn and pressLock(btn) then
+            lock.btn = btn; lock.sent = true; lock.active = true
+        end
+        if setCameraRelativeLock(true) then
+            lock.forcedUGS = true; lock.active = true
+        end
+    else
+        if not (UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)) then
+            if UserInputService.KeyboardEnabled and pressLock(nil) then
+                lock.sent = true; lock.active = true
+            end
+        end
+        if setCameraRelativeLock(true) then
+            lock.forcedUGS = true; lock.active = true
+        end
     end
 end
 
@@ -441,33 +555,38 @@ trackConn(UserInputService.WindowFocused:Connect(function() lock.focused=true en
 trackConn(LocalPlayer.CharacterRemoving:Connect(function() lock.release();ground.since=nil end))
 
 trackConn(UserInputService.JumpRequest:Connect(function()
-    ground.block = os.clock() + .16
+    ground.block = os.clock() + .18
     ground.since = nil
 end))
 local function canSet(hum, root, now)
-    if ground.owner ~= hum then ground.owner, ground.since = hum,nil end
+    if ground.owner ~= hum then ground.owner, ground.since = hum, nil end
     local h = hum:GetState()
     local standing = h == Enum.HumanoidStateType.Running or h == Enum.HumanoidStateType.Landed
         or h == Enum.HumanoidStateType.RunningNoPhysics
     if not standing or hum.Jump or hum.Health <= 0 or hum.Sit or hum.PlatformStand
         or hum.FloorMaterial == Enum.Material.Air or now < ground.block
-        or math.abs(root.AssemblyLinearVelocity.Y) > 4 then
+        or math.abs(root.AssemblyLinearVelocity.Y) > 4.5 then
         ground.since = nil
         return false
     end
     ground.since = ground.since or now
-    return now - ground.since >= .04
+    return now - ground.since >= .03
 end
-local function triggerSetActionOnce(hum,root)
-    if not canSet(hum,root,os.clock()) or UserInputService:GetFocusedTextBox() then return false end
+local function triggerSetActionOnce(hum, root)
+    if not canSet(hum, root, os.clock()) or UserInputService:GetFocusedTextBox() then return false end
     if UserInputService.TouchEnabled then
         local btn = findMobileSetButton()
         if btn then return fireGuiButton(btn) end
+        return false
     end
     if UserInputService.KeyboardEnabled and VirtualInputManager then
         return pcall(function()
             VirtualInputManager:SendKeyEvent(true, State.SetKeyCode, false, game)
-            VirtualInputManager:SendKeyEvent(false, State.SetKeyCode, false, game)
+            task.delay(0.035, function()
+                pcall(function()
+                    VirtualInputManager:SendKeyEvent(false, State.SetKeyCode, false, game)
+                end)
+            end)
         end)
     end
     return false
@@ -1248,17 +1367,17 @@ end
 -- UI Builder (v10 Aurora Glass UI)
 ---------------------------------------------------------------------
 -- Aim core (scoped in a do-block to keep the main chunk under the 200-local limit).
--- Shortest-path, rate-limited yaw. Never flips backwards (no 180/360 spins).
-local camAim = {dir = nil, sharp = 14, err = math.pi, MAX_TURN = math.rad(115),
+-- Shortest-path, rate-limited yaw with locked turn sign near ±180° (zero 360° spins).
+local camAim = {dir = nil, sharp = 18, err = math.pi, MAX_TURN = math.rad(165), turnSign = nil,
     spike = {untilT = 0, jump = false}, set = {target = nil, t = 0, ball = nil}}
 do
-    local AIM_MAX_RATE = math.rad(540)
+    local AIM_MAX_RATE = math.rad(720)
     local AIM_MAX_TURN = camAim.MAX_TURN
     local function yawOf(v) return math.atan2(-v.X, -v.Z) end
     local function wrapAngle(a) return (a + math.pi) % (2 * math.pi) - math.pi end
     local function smoothYawStep(diff, dt, sharp)
         dt = math.clamp(dt or 1/60, 1/240, 1/15)
-        local step = diff * (1 - math.exp(-(sharp or 16) * dt))
+        local step = diff * (1 - math.exp(-(sharp or 20) * dt))
         local cap = AIM_MAX_RATE * dt
         return math.clamp(step, -cap, cap)
     end
@@ -1268,7 +1387,7 @@ do
         local diff = wrapAngle(yawOf(targetDir) - yawOf(look))
         root.AssemblyAngularVelocity = Vector3.zero
         local err = math.abs(diff)
-        if err < 0.02 or err > AIM_MAX_TURN then return err end
+        if err < 0.015 or err > AIM_MAX_TURN then return err end
         root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, yawOf(look) + smoothYawStep(diff, dt, sharp), 0)
         return err
     end
@@ -1279,28 +1398,39 @@ do
         return okUGS and UGS and UGS.RotationType == Enum.RotationType.CameraRelative or false
     end
 
-    -- Shift Lock aim: rotate ONLY the camera (after the camera module); the game turns the character.
+    -- Shift Lock aim: rotate ONLY the camera after CameraScript; Roblox Shift Lock rotates the character.
     pcall(function() RunService:UnbindFromRenderStep("VBLHubAim") end)
     RunService:BindToRenderStep("VBLHubAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
         local dir = camAim.dir
-        if not dir then return end
+        if not dir then camAim.turnSign = nil; return end
         local cam = workspace.CurrentCamera
         if not cam then return end
         local cf = cam.CFrame
         local look = cf.LookVector
         if math.abs(look.Y) > 0.97 then return end
         local diff = wrapAngle(yawOf(dir) - yawOf(look))
-        camAim.err = math.abs(diff)
-        if camAim.err < 0.015 or camAim.err > AIM_MAX_TURN then return end
+        local absDiff = math.abs(diff)
+        camAim.err = absDiff
+        if absDiff < 0.012 then camAim.turnSign = nil; return end
+        -- Latch turn direction for wide angles so it can NEVER flip sign across ±180° (no 360 spin).
+        if absDiff > math.rad(130) then
+            if not camAim.turnSign then
+                camAim.turnSign = diff >= 0 and 1 or -1
+            elseif (diff >= 0 and 1 or -1) ~= camAim.turnSign then
+                diff = camAim.turnSign * math.min(absDiff, math.rad(175))
+            end
+        elseif absDiff < math.rad(60) then
+            camAim.turnSign = nil
+        end
         local rot = CFrame.Angles(0, smoothYawStep(diff, dt, camAim.sharp), 0)
         local focus = cam.Focus.Position
         local pos = focus + rot:VectorToWorldSpace(cf.Position - focus)
         cam.CFrame = CFrame.lookAt(pos, pos + rot:VectorToWorldSpace(look))
     end)
 
-    -- Unified aim: Shift Lock on -> camera; otherwise -> character root. Returns yaw error, viaCamera.
-    function camAim.aim(hum, root, dir, dt, sharp)
-        if cameraRelative() then
+    -- Unified aim: when forceCam or Shift Lock is active -> rotate camera; otherwise -> rotate root.
+    function camAim.aim(hum, root, dir, dt, sharp, forceCam)
+        if forceCam or cameraRelative() then
             camAim.dir = dir
             camAim.sharp = sharp
             return math.abs(wrapAngle(yawOf(dir) - yawOf(root.CFrame.LookVector))), true
@@ -2614,79 +2744,105 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
         end
     end
 
-    -- Corners are visual guidance only. The game handles native Shift Lock.
+    -- Auto Corner (auto ShiftLock on jump-spike, camera aim to enemy corner) + Clean Mobile Auto Set.
     local humState = hum:GetState()
     local isAirborne = (humState == Enum.HumanoidStateType.Jumping or humState == Enum.HumanoidStateType.Freefall)
-    local inSpikeWindow = isAirborne and closestBall~=nil and closestBallDist<=State.HitRange
+    local inSpikeWindow = isAirborne and closestBall ~= nil and closestBallDist <= State.HitRange
+    local preSpikeWindow = isAirborne and closestBall ~= nil and closestBallDist <= (State.HitRange + 14)
     if not inSpikeWindow and isAirborne and closestBall then
-        local relative=closestBall.Position-root.Position
-        local velocity=closestBall.AssemblyLinearVelocity-root.AssemblyLinearVelocity
-        local lead=math.clamp(-relative:Dot(velocity)/math.max(velocity:Dot(velocity),.01),0,.09)
-        inSpikeWindow=(relative+velocity*lead).Magnitude<=State.HitRange
+        local relative = closestBall.Position - root.Position
+        local velocity = closestBall.AssemblyLinearVelocity - root.AssemblyLinearVelocity
+        local lead = math.clamp(-relative:Dot(velocity) / math.max(velocity:Dot(velocity), 0.01), 0, 0.14)
+        local predDist = (relative + velocity * lead).Magnitude
+        inSpikeWindow = predDist <= State.HitRange
+        if not preSpikeWindow then preSpikeWindow = predDist <= (State.HitRange + 14) end
     end
     local alignedThisFrame = false
     local camAimed = false
 
-    local setting=State.AutoSetEnabled and ready and closestBall and closestBallDist<=State.SetTriggerRange
-    local corner=State.AutoCornerEnabled and State.CourtLocked and not setting
-    if court.lastRevision~=court.revision or court.lastMode~=State.CornerMode then
-        court.lastRevision=court.revision;court.lastMode=State.CornerMode
-        lockedCornerTarget=nil
+    -- Auto Set: strictly grounded (never while jumping), presses mobile Set button once when ball approaches.
+    local setting = false
+    if State.AutoSetEnabled and ready and not isAirborne and closestBall and not MainFrame.Visible then
+        local rel = closestBall.Position - root.Position
+        local vel = closestBall.AssemblyLinearVelocity - root.AssemblyLinearVelocity
+        local leadT = math.clamp(-rel:Dot(vel) / math.max(vel:Dot(vel), 0.01), 0, 0.10)
+        local predDist = (rel + vel * leadT).Magnitude
+        local inSetRange = (closestBallDist <= State.SetTriggerRange) or (predDist <= State.SetTriggerRange)
+        local vy = closestBall.AssemblyLinearVelocity.Y
+        local reachable = inSetRange and rel.Y > -3.5 and rel.Y < 13.5 and (vy < 6 or closestBallDist <= State.SetTriggerRange * 0.85)
+        if inSetRange then
+            setting = true
+        end
+        if reachable and not SetLatch.HasSetThisFlight and (now - SetLatch.LastSetClock) > 0.35 then
+            SetLatch.LastSetClock = now
+            SetLatch.HasSetThisFlight = triggerSetActionOnce(hum, root)
+        end
+    end
+
+    local corner = State.AutoCornerEnabled and State.CourtLocked and not setting
+    if court.lastRevision ~= court.revision or court.lastMode ~= State.CornerMode then
+        court.lastRevision = court.revision; court.lastMode = State.CornerMode
+        lockedCornerTarget = nil
     end
     if not corner or not State.AimLineEnabled then drawPath(paths.plan) end
-    -- Shift Lock is held for the whole jump once the spike window opens (no on/off flicker).
-    if corner and inSpikeWindow then camAim.spike.untilT = now + .3; camAim.spike.jump = true end
-    if not isAirborne and now > camAim.spike.untilT then camAim.spike.jump = false end
-    local aimingSpike = corner and (inSpikeWindow or camAim.spike.jump) and not MainFrame.Visible
-    setShiftLockActive(aimingSpike)
-    if corner then
-        if not lockedCornerTarget or (isAirborne and not wasAirborne) or (not isAirborne and now-lastTargetClock>=.2) then
-            lockedCornerTarget=computeEnemyTarget(root.Position)
-            lastTargetClock=now
-        end
-        wasAirborne=isAirborne
-        local targetPos=lockedCornerTarget
 
-        AimLineAdorn.Visible=false
-        TargetSpotAdorn.Visible=State.AimLineEnabled
+    -- Auto ShiftLock engages as soon as you jump near the ball and holds cleanly until landing.
+    if corner and (inSpikeWindow or preSpikeWindow) then
+        camAim.spike.untilT = now + 0.22
+        camAim.spike.jump = true
+    end
+    if not isAirborne and now > camAim.spike.untilT then
+        camAim.spike.jump = false
+    end
+    local aimingSpike = corner and (inSpikeWindow or preSpikeWindow or camAim.spike.jump) and not MainFrame.Visible
+    setShiftLockActive(aimingSpike)
+
+    if corner then
+        if not lockedCornerTarget or (isAirborne and not wasAirborne) or (not isAirborne and now - lastTargetClock >= 0.2) then
+            lockedCornerTarget = computeEnemyTarget(root.Position)
+            lastTargetClock = now
+        end
+        wasAirborne = isAirborne
+        local targetPos = lockedCornerTarget
+
+        AimLineAdorn.Visible = false
+        TargetSpotAdorn.Visible = State.AimLineEnabled
         if State.AimLineEnabled then
-            local from=inSpikeWindow and closestBall.Position or root.Position+Vector3.new(0,3.8,0)
-            local target=Vector3.new(targetPos.X,State.FloorY+.08,targetPos.Z)
-            local camera=workspace.CurrentCamera
-            local facing=camera and camera.CFrame.LookVector or root.CFrame.LookVector
-            local flat=Vector3.new(facing.X,0,facing.Z)
-            local offset=target-root.Position
-            local desired=Vector3.new(offset.X,0,offset.Z)
-            local aligned=flat.Magnitude>.01 and desired.Magnitude>.01 and flat.Unit:Dot(desired.Unit)>=math.cos(math.rad(5))
-            local tint=aligned and Color3.fromRGB(66,255,158) or paths.gold
-            TargetSpotAdorn.Color3=tint
-            TargetSpotAdorn.CFrame=CFrame.new(target)*CFrame.Angles(math.rad(90),0,0)
-            -- A guide to the selected target, not a measured launch velocity.
-            drawPath(paths.plan,from,target,math.clamp((target-from).Magnitude*.09,1,7),tint)
+            local from = (inSpikeWindow and closestBall) and closestBall.Position or (root.Position + Vector3.new(0, 3.8, 0))
+            local target = Vector3.new(targetPos.X, State.FloorY + 0.08, targetPos.Z)
+            local camera = workspace.CurrentCamera
+            local facing = camera and camera.CFrame.LookVector or root.CFrame.LookVector
+            local flat = Vector3.new(facing.X, 0, facing.Z)
+            local offset = target - from
+            local desired = Vector3.new(offset.X, 0, offset.Z)
+            local aligned = flat.Magnitude > 0.01 and desired.Magnitude > 0.01 and flat.Unit:Dot(desired.Unit) >= math.cos(math.rad(6))
+            local tint = aligned and Color3.fromRGB(66, 255, 158) or paths.gold
+            TargetSpotAdorn.Color3 = tint
+            TargetSpotAdorn.CFrame = CFrame.new(target) * CFrame.Angles(math.rad(90), 0, 0)
+            drawPath(paths.plan, from, target, math.clamp((target - from).Magnitude * 0.09, 1, 7), tint)
         end
 
         if aimingSpike and targetPos then
-            local flatDir = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
+            -- Aim from the ball's horizontal position when close so the launch vector lands directly in the corner.
+            local aimOrigin = (closestBall and closestBallDist <= 22) and closestBall.Position or root.Position
+            local flatDir = Vector3.new(targetPos.X - aimOrigin.X, 0, targetPos.Z - aimOrigin.Z)
             if flatDir.Magnitude > 0.5 then
-                local _, viaCam = camAim.aim(hum, root, flatDir.Unit, dt, State.SmoothAimGuard and 13 or 22)
+                local _, viaCam = camAim.aim(hum, root, flatDir.Unit, dt, State.SmoothAimGuard and 18 or 30, State.AutoLock)
                 if viaCam then camAimed = true else alignedThisFrame = true end
             end
         end
 
     elseif State.AutoSetEnabled and ready then
         if TargetSpotAdorn.Visible then TargetSpotAdorn.Visible = false end
-        -- Lock the set target per ball (refresh every 0.3s) so the aim never jitters.
-        if camAim.set.ball ~= closestBall or not camAim.set.target or now - camAim.set.t >= .3 then
-            camAim.set.ball = closestBall
-            camAim.set.t = now
-            camAim.set.target = camAim.findSetTarget(root.Position)
-        end
-        local targetPos = camAim.set.target or (root.Position + root.CFrame.LookVector * 12)
-
-        local flat = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
-        local dir = (flat.Magnitude > 0.5) and flat.Unit or root.CFrame.LookVector
-
         if State.AimLineEnabled then
+            if camAim.set.ball ~= closestBall or not camAim.set.target or now - camAim.set.t >= 0.3 then
+                camAim.set.ball = closestBall
+                camAim.set.t = now
+                camAim.set.target = camAim.findSetTarget(root.Position)
+            end
+            local targetPos = camAim.set.target or (root.Position + root.CFrame.LookVector * 12)
+            local flat = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
+            local dir = (flat.Magnitude > 0.5) and flat.Unit or root.CFrame.LookVector
             AimLineAdorn.Visible = true
             AimLineAdorn.Color3 = Color3.fromRGB(0, 185, 255)
             AimLineAdorn.Length = 15
@@ -2694,35 +2850,18 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
         elseif AimLineAdorn.Visible then
             AimLineAdorn.Visible = false
         end
-
-        if setting then
-            -- Pre-aim as soon as the ball is in range, fire only when it is actually settable.
-            local err, viaCam = camAim.aim(hum, root, dir, dt, State.SmoothAimGuard and 16 or 26)
-            if viaCam then camAimed = true else alignedThisFrame = true end
-
-            local rel = closestBall.Position - root.Position
-            local horiz = Vector3.new(rel.X, 0, rel.Z).Magnitude
-            local vy = closestBall.AssemblyLinearVelocity.Y
-            local fireRange = math.max(6, State.SetTriggerRange * 0.6)
-            local reachable = horiz <= fireRange and rel.Y > -2.5 and rel.Y < 10 and (vy < 4 or horiz < 4.5)
-            local facing = err <= math.rad(14) or err > camAim.MAX_TURN or rel.Y < 3
-            if reachable and facing and not SetLatch.HasSetThisFlight and now-SetLatch.LastSetClock>.35 then
-                SetLatch.LastSetClock=now
-                SetLatch.HasSetThisFlight=triggerSetActionOnce(hum,root)
-            end
-        end
     else
         if AimLineAdorn.Visible then AimLineAdorn.Visible = false end
         if TargetSpotAdorn.Visible then TargetSpotAdorn.Visible = false end
     end
 
     if not camAimed then camAim.dir = nil end
-    if not alignedThisFrame and ground.turned==hum then
-        hum.AutoRotate=true
-        ground.turned=nil
+    if not alignedThisFrame and ground.turned == hum then
+        hum.AutoRotate = true
+        ground.turned = nil
     end
     if not State.AutoCornerEnabled or not State.CourtLocked or setting then
-        wasAirborne=false;lockedCornerTarget=nil
+        wasAirborne = false; lockedCornerTarget = nil
     end
 
 end))
