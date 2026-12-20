@@ -1,4 +1,4 @@
--- VBL NEXUS v3.2 | 3-Point In/Out Court Marker • Real 3D Korblox & Skin Catalog • Pixel Mix & Tilt
+-- VBL NEXUS v3.3 | Config Auto-Save • Unreturnable Pro Corners • Razor-Straight Court Placer • Fixed Mobile Auto Set
 -- Zero-lag event-driven ball tracker, steady-camera corner tilt, reliable mobile HUD triggers.
 
 local Players = game:GetService("Players")
@@ -8,6 +8,7 @@ local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
 local GuiService = game:GetService("GuiService")
+local HttpService = game:GetService("HttpService")
 local VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end)
     and game:GetService("VirtualInputManager") or nil
 
@@ -37,6 +38,9 @@ local Spawned = {}
 local function trackConn(c) table.insert(Connections, c); return c end
 local function trackInst(i) table.insert(Spawned, i); return i end
 local function trimLower(s) return string.lower((tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))) end
+
+local CONFIG_FILE = "VBLNexus_Config.json"
+local saveTimerPending = false
 
 ---------------------------------------------------------------------
 -- Central State
@@ -151,6 +155,81 @@ local Runtime = {
     WindowFocused = true,
     UIRefreshers = {},
 }
+
+---------------------------------------------------------------------
+-- Config Save & Auto-Load (Persists All Settings, Skin & Placed Court!)
+---------------------------------------------------------------------
+local SAVE_KEYS = {
+    "AutoCorner", "AutoTilt", "TiltMode", "AutoShiftLock", "CornerMode",
+    "DemonCutNearNet", "HitRange", "InBoundsMargin", "PixelMargin", "SmoothTurn",
+    "AutoSet", "SetRange", "AimGuide", "ShowCourtBox", "LandingRing",
+    "PlayerESP", "QuickBar", "BallGlow", "AutoJump", "CustomSpeed", "WalkSpeed",
+    "CustomJump", "JumpPower", "Headless", "KorbloxR", "KorbloxL", "Halo",
+    "SelectedHat", "SelectedFaceId", "SelectedShirtId", "SelectedPantsId",
+    "FieldWidth", "FieldLength", "FloorY",
+}
+
+local function saveConfigNow()
+    if type(writefile) ~= "function" then return false end
+    local payload = {}
+    for _, k in ipairs(SAVE_KEYS) do
+        payload[k] = State[k]
+    end
+    payload.ManualCourt = Runtime.ManualCourt
+    if Runtime.ManualCourt and State.CourtLocked then
+        payload.FieldCenter = { State.FieldCenter.X, State.FieldCenter.Y, State.FieldCenter.Z }
+        payload.FieldNormal = { State.FieldNormal.X, State.FieldNormal.Y, State.FieldNormal.Z }
+    end
+    if State.SelectedSkinColor then
+        payload.SkinRGB = { State.SelectedSkinColor.R, State.SelectedSkinColor.G, State.SelectedSkinColor.B }
+    end
+    payload.CustomAccessoryIds = State.CustomAccessoryIds
+    local ok, encoded = pcall(function() return HttpService:JSONEncode(payload) end)
+    if ok and encoded then
+        return pcall(writefile, CONFIG_FILE, encoded)
+    end
+    return false
+end
+
+local function scheduleSaveConfig()
+    if saveTimerPending or type(writefile) ~= "function" then return end
+    saveTimerPending = true
+    task.delay(0.4, function()
+        saveTimerPending = false
+        saveConfigNow()
+    end)
+end
+
+local function loadConfigNow()
+    if type(readfile) ~= "function" then return false end
+    if type(isfile) == "function" then
+        local okE, exists = pcall(isfile, CONFIG_FILE)
+        if not okE or not exists then return false end
+    end
+    local okR, raw = pcall(readfile, CONFIG_FILE)
+    if not okR or type(raw) ~= "string" or raw == "" then return false end
+    local okD, data = pcall(function() return HttpService:JSONDecode(raw) end)
+    if not okD or type(data) ~= "table" then return false end
+    for _, k in ipairs(SAVE_KEYS) do
+        if data[k] ~= nil then State[k] = data[k] end
+    end
+    if type(data.SkinRGB) == "table" and #data.SkinRGB == 3 then
+        State.SelectedSkinColor = Color3.new(data.SkinRGB[1], data.SkinRGB[2], data.SkinRGB[3])
+    end
+    if type(data.CustomAccessoryIds) == "table" then
+        State.CustomAccessoryIds = data.CustomAccessoryIds
+    end
+    if data.ManualCourt and type(data.FieldCenter) == "table" and type(data.FieldNormal) == "table" then
+        State.FieldCenter = Vector3.new(data.FieldCenter[1], data.FieldCenter[2], data.FieldCenter[3])
+        local n = Vector3.new(data.FieldNormal[1], 0, data.FieldNormal[3])
+        if n.Magnitude > 0.05 then State.FieldNormal = n.Unit end
+        Runtime.ManualCourt = true
+        State.CourtLocked = true
+        State.CourtSource = "Сохранённое поле ✓"
+    end
+    return true
+end
+loadConfigNow()
 
 ---------------------------------------------------------------------
 -- Cleanup Handler
@@ -370,46 +449,64 @@ local function findHudButton(keywords, excludes)
                 or string.find(gn, "control", 1, true) or string.find(gn, "hud", 1, true)
                 or string.find(gn, "action", 1, true) or string.find(gn, "game", 1, true)) and 3 or 0
             for _, d in ipairs(gui:GetDescendants()) do
-                if d:IsA("GuiButton") and d.Visible and isGuiVisible(d) then
-                    local bn = trimLower(d.Name)
-                    local pn = d.Parent and trimLower(d.Parent.Name) or ""
-                    local gpn = (d.Parent and d.Parent.Parent) and trimLower(d.Parent.Parent.Name) or ""
-                    local txt = d:IsA("TextButton") and trimLower(d.Text) or ""
-                    if txt == "" then
-                        local lbl = d:FindFirstChildWhichIsA("TextLabel", true)
-                        if lbl and trimLower(lbl.Text) ~= "" then txt = trimLower(lbl.Text) end
-                    end
-                    -- Also inspect sibling TextLabels (many mobile HUD buttons wrap ImageButton + TextLabel in a Frame!)
-                    if txt == "" and d.Parent and d.Parent:IsA("GuiObject") then
-                        for _, sib in ipairs(d.Parent:GetChildren()) do
-                            if sib:IsA("TextLabel") and sib.Visible and trimLower(sib.Text) ~= "" then
-                                txt = trimLower(sib.Text)
-                                break
+                if isGuiVisible(d) then
+                    -- Match GuiButtons directly OR TextLabels inside clickable mobile HUD Frames/ImageLabels!
+                    local targetObj = nil
+                    local txt = ""
+                    if d:IsA("GuiButton") then
+                        targetObj = d
+                        txt = d:IsA("TextButton") and trimLower(d.Text) or ""
+                        if txt == "" then
+                            local lbl = d:FindFirstChildWhichIsA("TextLabel", true)
+                            if lbl and trimLower(lbl.Text) ~= "" then txt = trimLower(lbl.Text) end
+                        end
+                        if txt == "" and d.Parent and d.Parent:IsA("GuiObject") then
+                            for _, sib in ipairs(d.Parent:GetChildren()) do
+                                if sib:IsA("TextLabel") and sib.Visible and trimLower(sib.Text) ~= "" then
+                                    txt = trimLower(sib.Text); break
+                                end
                             end
                         end
-                    end
-                    local bad = false
-                    for _, ex in ipairs(excludes) do
-                        if string.find(bn, ex, 1, true) or string.find(pn, ex, 1, true) or string.find(txt, ex, 1, true) then
-                            bad = true; break
+                    elseif d:IsA("TextLabel") and trimLower(d.Text) ~= "" then
+                        txt = trimLower(d.Text)
+                        -- Prefer an ancestor/sibling GuiButton if one exists, otherwise the parent Frame/ImageLabel!
+                        local ancBtn = d:FindFirstAncestorWhichIsA("GuiButton")
+                        if ancBtn and isGuiVisible(ancBtn) then
+                            targetObj = ancBtn
+                        elseif d.Parent and d.Parent:IsA("GuiObject") then
+                            local sibBtn = d.Parent:FindFirstChildWhichIsA("GuiButton")
+                            targetObj = (sibBtn and isGuiVisible(sibBtn)) and sibBtn or d.Parent
                         end
                     end
-                    if not bad then
-                        local score = 0
-                        for _, kw in ipairs(keywords) do
-                            if bn == kw or txt == kw then
-                                score = math.max(score, 10 + bonus)
-                            elseif pn == kw or gpn == kw then
-                                score = math.max(score, 8 + bonus)
-                            elseif string.find(bn, "%f[%a]" .. kw .. "%f[%A]") or string.find(txt, "%f[%a]" .. kw .. "%f[%A]") then
-                                score = math.max(score, 6 + bonus)
-                            elseif string.find(bn, kw, 1, true) or string.find(pn, kw, 1, true) or string.find(txt, kw, 1, true) then
-                                score = math.max(score, 3 + bonus)
+
+                    if targetObj and isGuiVisible(targetObj) then
+                        local bn = trimLower(targetObj.Name)
+                        local pn = targetObj.Parent and trimLower(targetObj.Parent.Name) or ""
+                        local gpn = (targetObj.Parent and targetObj.Parent.Parent) and trimLower(targetObj.Parent.Parent.Name) or ""
+                        local bad = false
+                        for _, ex in ipairs(excludes) do
+                            if string.find(bn, ex, 1, true) or string.find(pn, ex, 1, true) or string.find(txt, ex, 1, true) then
+                                bad = true; break
                             end
                         end
-                        if score > bestScore then
-                            bestScore = score
-                            bestBtn = d
+                        if not bad then
+                            local btnBonus = targetObj:IsA("GuiButton") and 2 or 0
+                            local score = 0
+                            for _, kw in ipairs(keywords) do
+                                if txt == kw or bn == kw then
+                                    score = math.max(score, 10 + bonus + btnBonus)
+                                elseif pn == kw or gpn == kw then
+                                    score = math.max(score, 8 + bonus + btnBonus)
+                                elseif string.find(bn, "%f[%a]" .. kw .. "%f[%A]") or string.find(txt, "%f[%a]" .. kw .. "%f[%A]") then
+                                    score = math.max(score, 6 + bonus + btnBonus)
+                                elseif string.find(bn, kw, 1, true) or string.find(pn, kw, 1, true) or string.find(txt, kw, 1, true) then
+                                    score = math.max(score, 3 + bonus + btnBonus)
+                                end
+                            end
+                            if score > bestScore then
+                                bestScore = score
+                                bestBtn = targetObj
+                            end
                         end
                     end
                 end
@@ -426,22 +523,10 @@ local function fireButtonOnce(btn)
     local inset = (sg and not sg.IgnoreGuiInset) and GuiService:GetGuiInset() or Vector2.zero
     local pos = btn.AbsolutePosition + btn.AbsoluteSize * 0.5 + inset
 
-    -- Path 1: On Mobile Touch, real C++ SendTouchEvent triggers InputBegan(Touch) + TouchTap + Activated natively!
-    if UserInputService.TouchEnabled and VirtualInputManager then
-        touchSeq = (touchSeq % 900) + 700
-        local tid = touchSeq
-        local okTouch = pcall(function()
-            VirtualInputManager:SendTouchEvent(tid, 0, pos.X, pos.Y)
-            task.delay(0.04, function()
-                pcall(function() VirtualInputManager:SendTouchEvent(tid, 2, pos.X, pos.Y) end)
-            end)
-        end)
-        if okTouch then return true end
-    end
-
-    -- Path 2: Direct Lua signal invocation via getconnections / firesignal
+    -- Path 1 FIRST: Direct Lua signal invocation via getconnections / firesignal (works 100% regardless of GuiInset!)
     if type(getconnections) == "function" then
         local function fireSig(sig, ...)
+            if not sig then return false end
             local ok, conns = pcall(getconnections, sig)
             if ok and type(conns) == "table" and #conns > 0 then
                 if select("#", ...) == 0 and type(firesignal) == "function" and pcall(firesignal, sig) then
@@ -456,40 +541,56 @@ local function fireButtonOnce(btn)
             end
             return false
         end
-        if fireSig(btn.Activated) then return true end
-        if fireSig(btn.MouseButton1Click) then return true end
-        if fireSig(btn.MouseButton1Down) then
-            task.delay(0.04, function()
-                if btn and btn.Parent then fireSig(btn.MouseButton1Up) end
-            end)
-            return true
-        end
-        if fireSig(btn.TouchTap) then return true end
-        local fakeTouch = {
-            UserInputType = Enum.UserInputType.Touch,
-            UserInputState = Enum.UserInputState.Begin,
-            KeyCode = Enum.KeyCode.Unknown,
-            Position = Vector3.new(pos.X, pos.Y, 0),
-            Delta = Vector3.zero,
-        }
-        if fireSig(btn.InputBegan, fakeTouch) then
-            task.delay(0.04, function()
-                if btn and btn.Parent then
-                    fakeTouch.UserInputState = Enum.UserInputState.End
-                    fireSig(btn.InputEnded, fakeTouch)
+        local targets = { btn }
+        if btn.Parent and btn.Parent:IsA("GuiObject") then table.insert(targets, btn.Parent) end
+        for _, obj in ipairs(targets) do
+            if obj:IsA("GuiButton") then
+                if fireSig(obj.Activated) then return true end
+                if fireSig(obj.MouseButton1Click) then return true end
+                if fireSig(obj.MouseButton1Down) then
+                    task.delay(0.04, function()
+                        if obj and obj.Parent then fireSig(obj.MouseButton1Up) end
+                    end)
+                    return true
                 end
-            end)
-            return true
+            end
+            if fireSig(obj.TouchTap) then return true end
+            local fakeTouch = {
+                UserInputType = Enum.UserInputType.Touch,
+                UserInputState = Enum.UserInputState.Begin,
+                KeyCode = Enum.KeyCode.Unknown,
+                Position = Vector3.new(pos.X, pos.Y, 0),
+                Delta = Vector3.zero,
+            }
+            if fireSig(obj.InputBegan, fakeTouch) then
+                task.delay(0.04, function()
+                    if obj and obj.Parent then
+                        fakeTouch.UserInputState = Enum.UserInputState.End
+                        fireSig(obj.InputEnded, fakeTouch)
+                    end
+                end)
+                return true
+            end
         end
-    elseif type(firesignal) == "function" then
+    elseif type(firesignal) == "function" and btn:IsA("GuiButton") then
         if pcall(firesignal, btn.Activated) then return true end
     end
 
-    -- Path 3: Mouse click fallback with exact GuiInset
+    -- Path 2: Native C++ Touch + Mouse click at exact button center (for UIS/ContextActionService listeners)
     if VirtualInputManager then
+        if UserInputService.TouchEnabled then
+            touchSeq = (touchSeq % 900) + 700
+            local tid = touchSeq
+            pcall(function()
+                VirtualInputManager:SendTouchEvent(tid, 0, pos.X, pos.Y)
+                task.delay(0.045, function()
+                    pcall(function() VirtualInputManager:SendTouchEvent(tid, 2, pos.X, pos.Y) end)
+                end)
+            end)
+        end
         return pcall(function()
             VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
-            task.delay(0.04, function()
+            task.delay(0.045, function()
                 pcall(function() VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0) end)
             end)
         end)
@@ -585,12 +686,12 @@ local function isGroundedForSet(hum, root, now)
         or st == Enum.HumanoidStateType.RunningNoPhysics
     if not standing or hum.Jump or hum.Health <= 0 or hum.Sit or hum.PlatformStand
         or hum.FloorMaterial == Enum.Material.Air or now < Runtime.JumpBlockUntil
-        or math.abs(root.AssemblyLinearVelocity.Y) > 4.5 then
+        or math.abs(root.AssemblyLinearVelocity.Y) > 6.0 then
         Runtime.GroundSince = nil
         return false
     end
     Runtime.GroundSince = Runtime.GroundSince or now
-    return (now - Runtime.GroundSince) >= 0.03
+    return (now - Runtime.GroundSince) >= 0.02
 end
 
 -- Real VBL ground SET: Mobile SET button on Touch; Right Mouse Button (RMB) on PC (Q is Bump!).
@@ -640,29 +741,40 @@ local function isInBounds(pos)
         and math.abs(d:Dot(right)) <= (State.FieldWidth * 0.5 + 0.05)
 end
 
--- Stand at the net facing the enemy side and press "Сетка (я тут)" -> locks exact court center & both sides!
+-- Snap axis to world X/Z if within 10 deg so placed courts stay RAZOR-STRAIGHT with the white lines!
+local function snapCardinal(v)
+    local u = Vector3.new(v.X, 0, v.Z)
+    if u.Magnitude < 0.05 then return Vector3.new(0, 0, 1) end
+    u = u.Unit
+    local cos10 = math.cos(math.rad(10))
+    if math.abs(u.X) >= cos10 then return Vector3.new(u.X >= 0 and 1 or -1, 0, 0) end
+    if math.abs(u.Z) >= cos10 then return Vector3.new(0, 0, u.Z >= 0 and 1 or -1) end
+    return u
+end
+
+-- Stand right up against the center of the net facing the enemy side -> compensates +1.8 studs for net barrier!
 local function setCourtManualHere()
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local cam = workspace.CurrentCamera
     if not root then return false end
     local look = (cam and cam.CFrame.LookVector) or root.CFrame.LookVector
-    local flat = Vector3.new(look.X, 0, look.Z)
-    if flat.Magnitude < 0.05 then flat = Vector3.new(0, 0, -1) end
-    State.FieldNormal = flat.Unit
+    State.FieldNormal = snapCardinal(look)
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
     rayParams.FilterDescendantsInstances = { char }
     local hit = workspace:Raycast(root.Position + Vector3.new(0, 2, 0), Vector3.new(0, -16, 0), rayParams)
     State.FloorY = hit and hit.Position.Y or (root.Position.Y - 3)
-    -- Center directly at the net position under the player (no blind +10 offset!)
-    State.FieldCenter = Vector3.new(root.Position.X, State.FloorY, root.Position.Z)
+    -- Shift +1.8 studs forward into the net center to account for VBL's net collision wall!
+    State.FieldCenter = Vector3.new(root.Position.X, State.FloorY, root.Position.Z) + State.FieldNormal * 1.8
     State.CourtLocked = true
     Runtime.ManualCourt = true
     Runtime.NetRef = nil
     Runtime.LockedCorner = nil
-    Runtime.CourtFlashUntil = os.clock() + 6.0
-    State.CourtSource = "Вручную"
+    State.ShowCourtBox = true
+    Runtime.CourtFlashUntil = os.clock() + 10.0
+    State.CourtSource = "Вручную ✓"
+    scheduleSaveConfig()
     return true
 end
 
@@ -842,20 +954,23 @@ local function computeCornerTarget(originPos, advanceCycle)
         CutRight   = { pos = spot(math.min(deep * 0.40, 10),  pxEdge * 0.94), name = "Коротк. Право", side =  1, short = true },
     }
 
-    -- Collect actual enemy roots on the opponent's half of the court
+    -- Collect actual enemy roots + projected movement velocity (+0.35s) on the opponent's half
     local enemies = {}
     for _, r in pairs(Runtime.PlayerRoots) do
-        if r and r.Parent and isWithinCourt(r.Position, 14) then
+        if r and r.Parent and isWithinCourt(r.Position, 16) then
             local eSide = (r.Position - State.FieldCenter):Dot(f)
-            if eSide > 1.0 then
-                table.insert(enemies, r.Position)
+            if eSide > 0.5 then
+                local vel = r.AssemblyLinearVelocity
+                local drift = Vector3.new(vel.X, 0, vel.Z) * 0.35
+                if drift.Magnitude > 8 then drift = drift.Unit * 8 end
+                table.insert(enemies, { pos = r.Position, proj = r.Position + drift, netDist = eSide })
             end
         end
     end
 
     local function pickBest(list)
         if #enemies == 0 then
-            -- No enemies (e.g. Practice / solo): cycle smoothly through ALL corners on every new jump!
+            -- No enemies (Practice / solo): cycle smoothly through ALL spots on every new jump!
             if advanceCycle then
                 Runtime.MixIndex = (Runtime.MixIndex % #list) + 1
             elseif Runtime.MixIndex < 1 or Runtime.MixIndex > #list then
@@ -864,18 +979,37 @@ local function computeCornerTarget(originPos, advanceCycle)
             return list[Runtime.MixIndex]
         end
 
-        -- Real match: score EVERY candidate by true uncapped clearance from enemies + slight variety bonus
+        -- Pro unreturnable scoring: far from projected defender + clear of net blockers + anti-repeat variety!
         local best, bestScore = list[1], -math.huge
         for _, entry in ipairs(list) do
             local p = entry.pos
-            local minEnemy = math.huge
-            for _, ep in ipairs(enemies) do
-                local d = Vector3.new(ep.X - p.X, 0, ep.Z - p.Z).Magnitude
-                if d < minEnemy then minEnemy = d end
+            local ray = Vector3.new(p.X - originPos.X, 0, p.Z - originPos.Z)
+            local rayLen = math.max(ray.Magnitude, 0.1)
+            local rayUnit = ray / rayLen
+            local minProjDist = math.huge
+            local minLaneDist = 30
+            local blockerPenalty = 0
+
+            for _, e in ipairs(enemies) do
+                -- Distance from where defender WILL be in 0.35s to the landing spot
+                local dProj = Vector3.new(e.proj.X - p.X, 0, e.proj.Z - p.Z).Magnitude
+                local dNow  = Vector3.new(e.pos.X - p.X, 0, e.pos.Z - p.Z).Magnitude
+                local effD  = math.min(dProj, dNow + 3)
+                if effD < minProjDist then minProjDist = effD end
+
+                -- Distance of enemy to our strike ray (avoid hitting straight into net blockers!)
+                local toE = Vector3.new(e.pos.X - originPos.X, 0, e.pos.Z - originPos.Z)
+                local frac = math.clamp(toE:Dot(rayUnit) / rayLen, 0, 1)
+                local perp = (toE - rayUnit * (frac * rayLen)).Magnitude
+                if perp < minLaneDist then minLaneDist = perp end
+                if e.netDist <= 10 and frac > 0.05 and frac < 0.55 and perp < 5.5 then
+                    blockerPenalty += (6.0 - perp) * 4.5
+                end
             end
-            -- Variety tie-breaker: prefer switching sides when two corners are similarly open
-            local variety = (entry.side ~= Runtime.LastCornerSide) and 3.5 or 0
-            local score = minEnemy + variety
+
+            local variety = (entry.side ~= Runtime.LastCornerSide) and 4.5 or 0
+            local shortBonus = (entry.short and math.abs(mySide) <= 13) and 3.0 or 0
+            local score = minProjDist * 1.35 + minLaneDist * 0.85 + variety + shortBonus - blockerPenalty
             if score > bestScore then
                 bestScore = score
                 best = entry
@@ -888,7 +1022,7 @@ local function computeCornerTarget(originPos, advanceCycle)
     local mode = State.CornerMode
     local chosen
     if mode == "Pixel Mix" then
-        local list = { pts.PixelLeft, pts.PixelRight }
+        local list = { pts.PixelLeft, pts.PixelRight, pts.MidLeft, pts.MidRight }
         if State.DemonCutNearNet and math.abs(mySide) <= 16 then
             table.insert(list, pts.CutRight)
             table.insert(list, pts.CutLeft)
@@ -1449,18 +1583,22 @@ local function apply3PointCourt()
     local netVec = Vector3.new(p2.X - p1.X, 0, p2.Z - p1.Z)
     local width = netVec.Magnitude
     if width < 8 then return false end
-    local normal = Vector3.new(-netVec.Z, 0, netVec.X).Unit
+    local rawNormal = Vector3.new(-netVec.Z, 0, netVec.X).Unit
+    local normal = snapCardinal(rawNormal)
     local center = Vector3.new((p1.X + p2.X) * 0.5, (p1.Y + p2.Y) * 0.5, (p1.Z + p2.Z) * 0.5)
-    State.FieldCenter = center
-    State.FloorY = center.Y
-    State.FieldWidth = math.clamp(math.floor(width + 0.5), 14, 140)
-    State.FieldNormal = normal
     if p3 then
+        -- Account for the ~1.8 stud net collision wall on your side of P1-P2!
+        local mySideSign = ((p3 - center):Dot(normal) >= 0) and 1 or -1
+        center = center - normal * (mySideSign * 1.8)
         local halfLen = math.abs((p3 - center):Dot(normal))
         if halfLen >= 8 then
             State.FieldLength = math.clamp(math.floor(halfLen * 2 + 0.5), 24, 240)
         end
     end
+    State.FieldCenter = center
+    State.FloorY = center.Y
+    State.FieldWidth = math.clamp(math.floor(width + 0.5), 14, 140)
+    State.FieldNormal = normal
     State.CourtLocked = true
     Runtime.ManualCourt = true
     Runtime.NetRef = nil
@@ -1468,6 +1606,7 @@ local function apply3PointCourt()
     State.ShowCourtBox = true
     Runtime.CourtFlashUntil = os.clock() + 12.0
     State.CourtSource = p3 and "Разметка ПОЛЕ/АУТ ✓" or "Сетка A-B (жми 3)"
+    scheduleSaveConfig()
     return true
 end
 
@@ -1710,7 +1849,7 @@ TitleLbl.Font = Enum.Font.GothamBlack
 TitleLbl.TextSize = 15
 TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
 TitleLbl.TextColor3 = Theme.Text
-TitleLbl.Text = "VBL NEXUS  <font color=\"#00EB9B\">v3.2</font>"
+TitleLbl.Text = "VBL NEXUS  <font color=\"#00EB9B\">v3.3</font>"
 TitleLbl.RichText = true
 TitleLbl.Parent = Header
 
@@ -1865,6 +2004,7 @@ local function addToggle(page, title, subtitle, getVal, setVal)
     end
     row.MouseButton1Click:Connect(function()
         setVal(not getVal())
+        scheduleSaveConfig()
         for _, fn in ipairs(Runtime.UIRefreshers) do fn() end
     end)
     sync()
@@ -1910,6 +2050,7 @@ local function addSlider(page, title, minV, maxV, step, getVal, setVal)
         local snapped = math.floor(raw / step + 0.5) * step
         setVal(math.clamp(snapped, minV, maxV))
         updateVisual()
+        scheduleSaveConfig()
     end
     bar.InputBegan:Connect(function(inp)
         if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
@@ -1942,7 +2083,10 @@ local function addButtonRow(page, buttons)
         b.TextColor3 = def.TextColor or Theme.Text; b.Text = def.Text
         b.AutoButtonColor = false; b.Parent = row
         round(b, 9); stroke(b, Theme.Stroke, 1, 0.45)
-        b.MouseButton1Click:Connect(function() def.OnClick(b) end)
+        b.MouseButton1Click:Connect(function()
+            def.OnClick(b)
+            if not def.NoSave then scheduleSaveConfig() end
+        end)
     end
 end
 
@@ -2071,10 +2215,10 @@ addButtonRow(TabCombat, {
 })
 
 addButtonRow(TabCombat, {
-    { Text = "Ш −", OnClick = function() State.FieldWidth = math.max(26, State.FieldWidth - 4); Runtime.CourtFlashUntil = os.clock() + 4 end },
-    { Text = "Ш +", OnClick = function() State.FieldWidth = math.min(80, State.FieldWidth + 4); Runtime.CourtFlashUntil = os.clock() + 4 end },
-    { Text = "Д −", OnClick = function() State.FieldLength = math.max(48, State.FieldLength - 4); Runtime.CourtFlashUntil = os.clock() + 4 end },
-    { Text = "Д +", OnClick = function() State.FieldLength = math.min(130, State.FieldLength + 4); Runtime.CourtFlashUntil = os.clock() + 4 end },
+    { Text = "Ш −", OnClick = function() State.FieldWidth = math.max(20, State.FieldWidth - 2); Runtime.CourtFlashUntil = os.clock() + 5; scheduleSaveConfig() end },
+    { Text = "Ш +", OnClick = function() State.FieldWidth = math.min(100, State.FieldWidth + 2); Runtime.CourtFlashUntil = os.clock() + 5; scheduleSaveConfig() end },
+    { Text = "Д −", OnClick = function() State.FieldLength = math.max(36, State.FieldLength - 4); Runtime.CourtFlashUntil = os.clock() + 5; scheduleSaveConfig() end },
+    { Text = "Д +", OnClick = function() State.FieldLength = math.min(160, State.FieldLength + 4); Runtime.CourtFlashUntil = os.clock() + 5; scheduleSaveConfig() end },
     {
         Text = "Тест SET",
         Color = Theme.CardHover,
@@ -2083,11 +2227,37 @@ addButtonRow(TabCombat, {
             local ch = LocalPlayer.Character
             local rt = ch and ch:FindFirstChild("HumanoidRootPart")
             local hm = ch and ch:FindFirstChildOfClass("Humanoid")
+            local foundBtn = UserInputService.TouchEnabled and findMobileSetBtn() or nil
+            if foundBtn then
+                pcall(function()
+                    local hl = Instance.new("UIStroke")
+                    hl.Color = Theme.Cyan; hl.Thickness = 3; hl.Parent = foundBtn
+                    task.delay(1.5, function() if hl and hl.Parent then hl:Destroy() end end)
+                end)
+            end
             local ok = (hm and rt) and triggerSetOnce(hm, rt) or false
-            btn.Text = ok and "SET ✓" or "SET ✕"
-            task.delay(1.2, function() if btn and btn.Parent then btn.Text = "Тест SET" end end)
+            btn.Text = ok and (foundBtn and ("SET:" .. string.sub(foundBtn.Name, 1, 6)) or "SET ✓") or "SET ✕"
+            task.delay(1.5, function() if btn and btn.Parent then btn.Text = "Тест SET" end end)
         end,
     },
+})
+
+-- Nudge placed court box by 2 studs relative to your view (fixes any slight offset!)
+local function nudgeCourt(fwdAmt, rightAmt)
+    local cam = workspace.CurrentCamera
+    local look = cam and cam.CFrame.LookVector or State.FieldNormal
+    local f = snapCardinal(look)
+    local r = Vector3.new(-f.Z, 0, f.X)
+    State.FieldCenter = State.FieldCenter + f * fwdAmt + r * rightAmt
+    State.CourtLocked = true; Runtime.ManualCourt = true
+    Runtime.LockedCorner = nil; Runtime.CourtFlashUntil = os.clock() + 5
+    scheduleSaveConfig()
+end
+addButtonRow(TabCombat, {
+    { Text = "Сдвиг ←", OnClick = function() nudgeCourt(0, -2) end },
+    { Text = "Сдвиг →", OnClick = function() nudgeCourt(0,  2) end },
+    { Text = "Сдвиг ↑", OnClick = function() nudgeCourt( 2, 0) end },
+    { Text = "Сдвиг ↓", OnClick = function() nudgeCourt(-2, 0) end },
 })
 
 addToggle(TabCombat, "Auto Set  (F)  •  Только на земле", "Просто жмёт кнопку SET когда мяч летит (без клавиш ПК на тел.)",
@@ -2301,6 +2471,29 @@ addSlider(TabMove, "Сила прыжка", 50, 100, 1,
 
 addButtonRow(TabMove, {
     {
+        Text = "Сохранить настройки",
+        Color = Theme.Accent,
+        TextColor = Theme.BG,
+        OnClick = function(btn)
+            local ok = saveConfigNow()
+            btn.Text = ok and "Сохранено ✓" or "Нет writefile"
+            task.delay(1.5, function() if btn and btn.Parent then btn.Text = "Сохранить настройки" end end)
+        end,
+    },
+    {
+        Text = "Сбросить конфиг",
+        NoSave = true,
+        OnClick = function(btn)
+            if type(delfile) == "function" then pcall(delfile, CONFIG_FILE) end
+            Runtime.ManualCourt = false; State.CourtLocked = false
+            btn.Text = "Сброшено ✓"
+            task.delay(1.5, function() if btn and btn.Parent then btn.Text = "Сбросить конфиг" end end)
+        end,
+    },
+})
+
+addButtonRow(TabMove, {
+    {
         Text = "Буст FPS (убрать тени)",
         OnClick = function(btn)
             State.LowGFX = true
@@ -2315,6 +2508,7 @@ addButtonRow(TabMove, {
     },
     {
         Text = "Выгрузить скрипт",
+        NoSave = true,
         Color = Theme.Danger,
         TextColor = Theme.Text,
         OnClick = function() pcall(env.__VBLHubCleanup) end,
@@ -2342,7 +2536,9 @@ addQuickPill("ПОЛЕ", function() return State.CourtLocked end, function()
 end)
 
 switchTab("Удары")
-detectCourt(true)
+if not Runtime.ManualCourt then detectCourt(true) end
+refreshAvatarVisuals()
+if State.PlayerESP then refreshAllPlayerESP() end
 
 ---------------------------------------------------------------------
 -- Main Lightweight Heartbeat Loop
@@ -2424,16 +2620,19 @@ trackConn(RunService.Heartbeat:Connect(function()
         end
     end
 
-    -- Auto Set (strictly grounded, simply presses SET button when ball flies into range)
+    -- Auto Set (strictly grounded, triggers right when ball drops into head/hand set height!)
     local grounded = isGroundedForSet(hum, root, now)
     if State.AutoSet and grounded and not isAirborne and ball then
         local rel = ball.Position - root.Position
+        local horiz = Vector3.new(rel.X, 0, rel.Z).Magnitude
         local vel = ball.AssemblyLinearVelocity - root.AssemblyLinearVelocity
         local leadT = math.clamp(-rel:Dot(vel) / math.max(vel:Dot(vel), 0.01), 0, 0.12)
-        local predDist = (rel + vel * leadT).Magnitude
-        local inRange = (ballDist <= State.SetRange) or (predDist <= State.SetRange)
-        local reachable = inRange and rel.Y > -3.5 and rel.Y < 15.0
-        if reachable and not Runtime.HasSetFlight and (now - Runtime.LastSetClock) > 0.35 then
+        local predRel = rel + vel * leadT
+        local predHoriz = Vector3.new(predRel.X, 0, predRel.Z).Magnitude
+        local inRange = (horiz <= State.SetRange) or (predHoriz <= State.SetRange)
+        local goodHeight = (rel.Y >= -2.5 and rel.Y <= 11.0) or (predRel.Y >= -2.0 and predRel.Y <= 10.5)
+        local fallingOrClose = (ball.AssemblyLinearVelocity.Y <= 6) or (horiz <= 7.5)
+        if inRange and goodHeight and fallingOrClose and not Runtime.HasSetFlight and (now - Runtime.LastSetClock) > 0.35 then
             Runtime.LastSetClock = now
             Runtime.HasSetFlight = triggerSetOnce(hum, root)
         end
