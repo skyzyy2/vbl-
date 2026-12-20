@@ -1,4 +1,4 @@
--- VBL HUB 24 | Court-relative targeting and grounded set
+-- VBL HUB 25 | Shift Lock corners (no 360) + smart grounded set
 -- Client-side direction estimates only. No server-side strike parameters are available.
 -- Optional numeric attributes on the floor/net: PlayableWidth and PlayableLength (studs).
 -- Optional player attributes: SpikeDepthScale, SpikeWidthScale (0.25..1).
@@ -151,6 +151,7 @@ env.__VBLHubCleanup = function()
     clearPlayerEsp()
     restoreHiddenBallVisuals()
     if lock.release then lock.release() end
+    pcall(function() RunService:UnbindFromRenderStep("VBLHubAim") end)
 
     local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
     if hum then
@@ -1246,18 +1247,97 @@ end
 ---------------------------------------------------------------------
 -- UI Builder (v10 Aurora Glass UI)
 ---------------------------------------------------------------------
-    -- Rotation is used exclusively by ground passes.
-
-    local function turnRootShortestYaw(root, targetDir, alpha)
-        local curLook = root.CFrame.LookVector
-        local curYaw = math.atan2(-curLook.X, -curLook.Z)
-        local tgtYaw = math.atan2(-targetDir.X, -targetDir.Z)
-        local diff = (tgtYaw - curYaw + math.pi) % (2 * math.pi) - math.pi
-        root.AssemblyAngularVelocity = Vector3.zero
-        if math.abs(diff) < 0.03 then return end
-        local newYaw = curYaw + diff * math.clamp(alpha, 0.1, 1)
-        root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, newYaw, 0)
+-- Aim core (scoped in a do-block to keep the main chunk under the 200-local limit).
+-- Shortest-path, rate-limited yaw. Never flips backwards (no 180/360 spins).
+local camAim = {dir = nil, sharp = 14, err = math.pi, MAX_TURN = math.rad(115),
+    spike = {untilT = 0, jump = false}, set = {target = nil, t = 0, ball = nil}}
+do
+    local AIM_MAX_RATE = math.rad(540)
+    local AIM_MAX_TURN = camAim.MAX_TURN
+    local function yawOf(v) return math.atan2(-v.X, -v.Z) end
+    local function wrapAngle(a) return (a + math.pi) % (2 * math.pi) - math.pi end
+    local function smoothYawStep(diff, dt, sharp)
+        dt = math.clamp(dt or 1/60, 1/240, 1/15)
+        local step = diff * (1 - math.exp(-(sharp or 16) * dt))
+        local cap = AIM_MAX_RATE * dt
+        return math.clamp(step, -cap, cap)
     end
+
+    local function turnRoot(root, targetDir, dt, sharp)
+        local look = root.CFrame.LookVector
+        local diff = wrapAngle(yawOf(targetDir) - yawOf(look))
+        root.AssemblyAngularVelocity = Vector3.zero
+        local err = math.abs(diff)
+        if err < 0.02 or err > AIM_MAX_TURN then return err end
+        root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, yawOf(look) + smoothYawStep(diff, dt, sharp), 0)
+        return err
+    end
+
+    local okUGS, UGS = pcall(function() return UserSettings():GetService("UserGameSettings") end)
+    local function cameraRelative()
+        if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then return true end
+        return okUGS and UGS and UGS.RotationType == Enum.RotationType.CameraRelative or false
+    end
+
+    -- Shift Lock aim: rotate ONLY the camera (after the camera module); the game turns the character.
+    pcall(function() RunService:UnbindFromRenderStep("VBLHubAim") end)
+    RunService:BindToRenderStep("VBLHubAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
+        local dir = camAim.dir
+        if not dir then return end
+        local cam = workspace.CurrentCamera
+        if not cam then return end
+        local cf = cam.CFrame
+        local look = cf.LookVector
+        if math.abs(look.Y) > 0.97 then return end
+        local diff = wrapAngle(yawOf(dir) - yawOf(look))
+        camAim.err = math.abs(diff)
+        if camAim.err < 0.015 or camAim.err > AIM_MAX_TURN then return end
+        local rot = CFrame.Angles(0, smoothYawStep(diff, dt, camAim.sharp), 0)
+        local focus = cam.Focus.Position
+        local pos = focus + rot:VectorToWorldSpace(cf.Position - focus)
+        cam.CFrame = CFrame.lookAt(pos, pos + rot:VectorToWorldSpace(look))
+    end)
+
+    -- Unified aim: Shift Lock on -> camera; otherwise -> character root. Returns yaw error, viaCamera.
+    function camAim.aim(hum, root, dir, dt, sharp)
+        if cameraRelative() then
+            camAim.dir = dir
+            camAim.sharp = sharp
+            return math.abs(wrapAngle(yawOf(dir) - yawOf(root.CFrame.LookVector))), true
+        end
+        if hum.AutoRotate then ground.turned = hum; hum.AutoRotate = false end
+        return turnRoot(root, dir, dt, sharp), false
+    end
+
+    -- Smart set target: the teammate closest to the net (attacker), slightly pulled toward the net.
+    -- No teammate -> classic setter spot 5 studs off the net on the far lateral side.
+    function camAim.findSetTarget(originPos)
+        if State.CourtLocked then
+            local best, bestScore = nil, -math.huge
+            for _, r in pairs(CachedPlayerRoots) do
+                if r and r.Parent then
+                    local pos = r.Position
+                    if within(pos) and isSameSideOfNet(originPos, pos) then
+                        local d = Vector3.new(pos.X - originPos.X, 0, pos.Z - originPos.Z).Magnitude
+                        if d > 5 and d < 60 then
+                            local score = -math.abs(side(pos)) * 1.3 - math.abs(d - 16) * 0.35
+                            if score > bestScore then bestScore, best = score, pos end
+                        end
+                    end
+                end
+            end
+            local toNet = court.normal * (side(originPos) >= 0 and -1 or 1)
+            if best then
+                return best + toNet * math.clamp(math.abs(side(best)) - 5, 0, 4)
+            end
+            local right = Vector3.new(-court.normal.Z, 0, court.normal.X)
+            local lateral = (originPos - State.FieldCenter):Dot(right)
+            local targetLat = (lateral >= 0 and -1 or 1) * State.FieldWidth * 0.28
+            return State.FieldCenter - toNet * 5 + right * targetLat
+        end
+        return findNearestTeammatePos(originPos)
+    end
+end
 
     local ScreenGui = trackInst(Instance.new("ScreenGui"))
 ScreenGui.Name = "VBLHubV24"; ScreenGui.ResetOnSpawn = false
@@ -1992,10 +2072,6 @@ addToggleRow(AutoPage,"Полёт мяча    •    голубой / красн
 addToggleRow(AutoPage, "Короткий удар у сетки", State.DemonCutNearNet, function(v)
     State.DemonCutNearNet = v
 end)
-addToggleRow(AutoPage, "Auto Corner ShiftLock", State.AutoLock, function(v)
-    State.AutoLock = v
-    if not v then setShiftLockActive(false) end
-end)
 
 local setAutoSetUI = addToggleRow(AutoPage, "Auto Set    /    F    •    Только на земле", State.AutoSetEnabled, function(v)
     State.AutoSetEnabled = v
@@ -2432,18 +2508,18 @@ local wasAirborne = false
 trackConn(RunService.Heartbeat:Connect(function(dt)
     if cfg.edit then
         if ground.turned and ground.turned.Parent then ground.turned.AutoRotate=true end
-        ground.turned=nil;ground.since=nil;lockedCornerTarget=nil;wasAirborne=false
+        ground.turned=nil;ground.since=nil;lockedCornerTarget=nil;wasAirborne=false;camAim.dir=nil
         return
     end
     if not (State.AutoCornerEnabled or State.AutoSetEnabled or State.AutoJumpEnabled or State.LandingRingEnabled or State.CustomSpeedEnabled or State.CustomJumpEnabled or MainFrame.Visible or lock.active or paths.plan.shown or paths.flight.shown or ground.turned or AimLineAdorn.Visible or TargetSpotAdorn.Visible or LandingRingAdorn.Visible) then
-        ground.since=nil; return
+        ground.since=nil; camAim.dir=nil; return
     end
 
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not root or not hum or hum.Health<=0 then
-        clearPaths();lock.release();lockedCornerTarget=nil;wasAirborne=false
+        clearPaths();lock.release();lockedCornerTarget=nil;wasAirborne=false;camAim.dir=nil;camAim.spike.jump=false
         if ground.turned and ground.turned.Parent then ground.turned.AutoRotate=true end
         ground.turned=nil
         return
@@ -2549,6 +2625,7 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
         inSpikeWindow=(relative+velocity*lead).Magnitude<=State.HitRange
     end
     local alignedThisFrame = false
+    local camAimed = false
 
     local setting=State.AutoSetEnabled and ready and closestBall and closestBallDist<=State.SetTriggerRange
     local corner=State.AutoCornerEnabled and State.CourtLocked and not setting
@@ -2557,7 +2634,11 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
         lockedCornerTarget=nil
     end
     if not corner or not State.AimLineEnabled then drawPath(paths.plan) end
-    setShiftLockActive(State.AutoCornerEnabled and inSpikeWindow and not MainFrame.Visible)
+    -- Shift Lock is held for the whole jump once the spike window opens (no on/off flicker).
+    if corner and inSpikeWindow then camAim.spike.untilT = now + .3; camAim.spike.jump = true end
+    if not isAirborne and now > camAim.spike.untilT then camAim.spike.jump = false end
+    local aimingSpike = corner and (inSpikeWindow or camAim.spike.jump) and not MainFrame.Visible
+    setShiftLockActive(aimingSpike)
     if corner then
         if not lockedCornerTarget or (isAirborne and not wasAirborne) or (not isAirborne and now-lastTargetClock>=.2) then
             lockedCornerTarget=computeEnemyTarget(root.Position)
@@ -2584,44 +2665,26 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
             drawPath(paths.plan,from,target,math.clamp((target-from).Magnitude*.09,1,7),tint)
         end
 
-        if inSpikeWindow then
+        if aimingSpike and targetPos then
             local flatDir = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
-            local dir = (flatDir.Magnitude > 0.1) and flatDir.Unit or root.CFrame.LookVector
-            if hum.AutoRotate then ground.turned = hum; hum.AutoRotate = false end
-            local alpha = State.SmoothAimGuard and 0.42 or 1
-            turnRootShortestYaw(root, dir, alpha)
-            alignedThisFrame = true
-
-            local cam = workspace.CurrentCamera
-            if cam and State.AutoLock and (UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter or lock.active) then
-                local camCF = cam.CFrame
-                local curLook = camCF.LookVector
-                local curFlat = Vector3.new(curLook.X, 0, curLook.Z)
-                if curFlat.Magnitude > 0.05 then
-                    curFlat = curFlat.Unit
-                    local curYaw = math.atan2(-curFlat.X, -curFlat.Z)
-                    local tgtYaw = math.atan2(-dir.X, -dir.Z)
-                    local diff = (tgtYaw - curYaw + math.pi) % (2 * math.pi) - math.pi
-                    diff = math.clamp(diff, -math.rad(45), math.rad(45))
-                    if math.abs(diff) > 0.02 then
-                        local camAlpha = State.SmoothAimGuard and 0.35 or 0.5
-                        local stepYaw = diff * camAlpha
-                        local focus = cam.Focus.Position
-                        local offset = camCF.Position - focus
-                        local rot = CFrame.Angles(0, stepYaw, 0)
-                        cam.CFrame = CFrame.lookAt(focus + rot:VectorToWorldSpace(offset), focus + rot:VectorToWorldSpace(curLook * 20))
-                    end
-                end
+            if flatDir.Magnitude > 0.5 then
+                local _, viaCam = camAim.aim(hum, root, flatDir.Unit, dt, State.SmoothAimGuard and 13 or 22)
+                if viaCam then camAimed = true else alignedThisFrame = true end
             end
         end
 
     elseif State.AutoSetEnabled and ready then
         if TargetSpotAdorn.Visible then TargetSpotAdorn.Visible = false end
-        local targetPos=findNearestTeammatePos(root.Position) or (State.CourtLocked and State.FieldCenter)
-            or (root.Position+root.CFrame.LookVector*12)
+        -- Lock the set target per ball (refresh every 0.3s) so the aim never jitters.
+        if camAim.set.ball ~= closestBall or not camAim.set.target or now - camAim.set.t >= .3 then
+            camAim.set.ball = closestBall
+            camAim.set.t = now
+            camAim.set.target = camAim.findSetTarget(root.Position)
+        end
+        local targetPos = camAim.set.target or (root.Position + root.CFrame.LookVector * 12)
 
         local flat = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
-        local dir = (flat.Magnitude > 0.1) and flat.Unit or root.CFrame.LookVector
+        local dir = (flat.Magnitude > 0.5) and flat.Unit or root.CFrame.LookVector
 
         if State.AimLineEnabled then
             AimLineAdorn.Visible = true
@@ -2632,13 +2695,18 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
             AimLineAdorn.Visible = false
         end
 
-        if setting and canSet(hum,root,now) then
-            if hum.AutoRotate then ground.turned=hum;hum.AutoRotate=false end
+        if setting then
+            -- Pre-aim as soon as the ball is in range, fire only when it is actually settable.
+            local err, viaCam = camAim.aim(hum, root, dir, dt, State.SmoothAimGuard and 16 or 26)
+            if viaCam then camAimed = true else alignedThisFrame = true end
 
-            local alpha = State.SmoothAimGuard and 0.42 or 1
-            turnRootShortestYaw(root, dir, alpha)
-            alignedThisFrame = true
-            if not SetLatch.HasSetThisFlight and now-SetLatch.LastSetClock>.35 then
+            local rel = closestBall.Position - root.Position
+            local horiz = Vector3.new(rel.X, 0, rel.Z).Magnitude
+            local vy = closestBall.AssemblyLinearVelocity.Y
+            local fireRange = math.max(6, State.SetTriggerRange * 0.6)
+            local reachable = horiz <= fireRange and rel.Y > -2.5 and rel.Y < 10 and (vy < 4 or horiz < 4.5)
+            local facing = err <= math.rad(14) or err > camAim.MAX_TURN or rel.Y < 3
+            if reachable and facing and not SetLatch.HasSetThisFlight and now-SetLatch.LastSetClock>.35 then
                 SetLatch.LastSetClock=now
                 SetLatch.HasSetThisFlight=triggerSetActionOnce(hum,root)
             end
@@ -2648,6 +2716,7 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
         if TargetSpotAdorn.Visible then TargetSpotAdorn.Visible = false end
     end
 
+    if not camAimed then camAim.dir = nil end
     if not alignedThisFrame and ground.turned==hum then
         hum.AutoRotate=true
         ground.turned=nil
