@@ -1,4 +1,4 @@
--- VBL NEXUS v3.3 | Config Auto-Save • Unreturnable Pro Corners • Razor-Straight Court Placer • Fixed Mobile Auto Set
+-- VBL NEXUS v3.4 | Exact Mobile SET Button • Ball Visual Sphere • Contact-Lead Corners & Config Save
 -- Zero-lag event-driven ball tracker, steady-camera corner tilt, reliable mobile HUD triggers.
 
 local Players = game:GetService("Players")
@@ -69,6 +69,9 @@ local State = {
     PlayerESP = false,
     QuickBar = true,
     BallGlow = false,
+    BallSphere = false,
+    BallSphereSize = 11,
+    BallSphereTrans = 0.88,
 
     -- Movement & Misc
     AutoJump = false,
@@ -163,7 +166,8 @@ local SAVE_KEYS = {
     "AutoCorner", "AutoTilt", "TiltMode", "AutoShiftLock", "CornerMode",
     "DemonCutNearNet", "HitRange", "InBoundsMargin", "PixelMargin", "SmoothTurn",
     "AutoSet", "SetRange", "AimGuide", "ShowCourtBox", "LandingRing",
-    "PlayerESP", "QuickBar", "BallGlow", "AutoJump", "CustomSpeed", "WalkSpeed",
+    "PlayerESP", "QuickBar", "BallGlow", "BallSphere", "BallSphereSize", "BallSphereTrans",
+    "AutoJump", "CustomSpeed", "WalkSpeed",
     "CustomJump", "JumpPower", "Headless", "KorbloxR", "KorbloxL", "Halo",
     "SelectedHat", "SelectedFaceId", "SelectedShirtId", "SelectedPantsId",
     "FieldWidth", "FieldLength", "FloorY",
@@ -485,22 +489,25 @@ local function findHudButton(keywords, excludes)
                         local gpn = (targetObj.Parent and targetObj.Parent.Parent) and trimLower(targetObj.Parent.Parent.Name) or ""
                         local bad = false
                         for _, ex in ipairs(excludes) do
-                            if string.find(bn, ex, 1, true) or string.find(pn, ex, 1, true) or string.find(txt, ex, 1, true) then
+                            if string.find(bn, ex, 1, true) or string.find(pn, ex, 1, true) or string.find(gpn, ex, 1, true) or string.find(txt, ex, 1, true) then
                                 bad = true; break
                             end
                         end
                         if not bad then
+                            local cam = workspace.CurrentCamera
+                            local vpY = cam and cam.ViewportSize.Y or 600
+                            local bottomBonus = (targetObj.AbsolutePosition.Y > vpY * 0.45) and 4 or 0
                             local btnBonus = targetObj:IsA("GuiButton") and 2 or 0
                             local score = 0
                             for _, kw in ipairs(keywords) do
                                 if txt == kw or bn == kw then
-                                    score = math.max(score, 10 + bonus + btnBonus)
+                                    score = math.max(score, 14 + bonus + btnBonus + bottomBonus)
                                 elseif pn == kw or gpn == kw then
-                                    score = math.max(score, 8 + bonus + btnBonus)
+                                    score = math.max(score, 9 + bonus + btnBonus + bottomBonus)
                                 elseif string.find(bn, "%f[%a]" .. kw .. "%f[%A]") or string.find(txt, "%f[%a]" .. kw .. "%f[%A]") then
-                                    score = math.max(score, 6 + bonus + btnBonus)
+                                    score = math.max(score, 6 + bonus + btnBonus + bottomBonus)
                                 elseif string.find(bn, kw, 1, true) or string.find(pn, kw, 1, true) or string.find(txt, kw, 1, true) then
-                                    score = math.max(score, 3 + bonus + btnBonus)
+                                    score = math.max(score, 3 + bonus + btnBonus + bottomBonus)
                                 end
                             end
                             if score > bestScore then
@@ -604,7 +611,7 @@ local function findMobileSetBtn()
     end
     Runtime.CachedSetBtn = findHudButton(
         { "set", "setbtn", "set_btn", "setbutton", "toss" },
-        { "jumpset", "jump_set", "setting", "reset", "preset", "asset", "offset", "setkey", "shop", "buy", "equip", "close", "menu", "lobby" }
+        { "target", "aim", "toggle", "lock", "mode", "switch", "auto", "select", "jumpset", "jump_set", "setting", "reset", "preset", "asset", "offset", "setkey", "shop", "buy", "equip", "close", "menu", "lobby" }
     )
     return Runtime.CachedSetBtn
 end
@@ -1008,8 +1015,16 @@ local function computeCornerTarget(originPos, advanceCycle)
             end
 
             local variety = (entry.side ~= Runtime.LastCornerSide) and 4.5 or 0
-            local shortBonus = (entry.short and math.abs(mySide) <= 13) and 3.0 or 0
-            local score = minProjDist * 1.35 + minLaneDist * 0.85 + variety + shortBonus - blockerPenalty
+            local avgDepth = 0
+            for _, e in ipairs(enemies) do avgDepth += e.netDist end
+            avgDepth = (#enemies > 0) and (avgDepth / #enemies) or (hl * 0.5)
+            local depthBonus = 0
+            if entry.short and math.abs(mySide) <= 15 and avgDepth > (hl * 0.52) then
+                depthBonus = 6.5
+            elseif (not entry.short) and avgDepth < (hl * 0.44) then
+                depthBonus = 6.0
+            end
+            local score = minProjDist * 1.35 + minLaneDist * 0.85 + variety + depthBonus - blockerPenalty
             if score > bestScore then
                 bestScore = score
                 best = entry
@@ -1403,6 +1418,24 @@ applyBallVisuals = function(ballPart)
     if not ballPart or not ballPart.Parent then return end
     local old = ballPart:FindFirstChild("VBLNexusBallFX")
     if old then old:Destroy() end
+    local oldSph = ballPart:FindFirstChild("VBLNexusBallSphere")
+    if oldSph then oldSph:Destroy() end
+    if State.BallSphere then
+        local sz = math.clamp(State.BallSphereSize, 4, 22)
+        local sph = Instance.new("Part")
+        sph.Name = "VBLNexusBallSphere"
+        sph.Shape = Enum.PartType.Ball
+        sph.Size = Vector3.new(sz, sz, sz)
+        sph.Color = Color3.fromRGB(0, 235, 165)
+        sph.Material = Enum.Material.ForceField
+        sph.Transparency = math.clamp(State.BallSphereTrans, 0.5, 0.98)
+        sph.CastShadow = false; sph.CanCollide = false; sph.CanTouch = false; sph.CanQuery = false
+        sph.Anchored = false; sph.Massless = true
+        sph.CFrame = ballPart.CFrame
+        local w = Instance.new("WeldConstraint"); w.Part0 = ballPart; w.Part1 = sph; w.Parent = sph
+        sph.Parent = ballPart
+        trackInst(sph)
+    end
     if State.BallGlow then
         local hl = Instance.new("Highlight")
         hl.Name = "VBLNexusBallFX"
@@ -1849,7 +1882,7 @@ TitleLbl.Font = Enum.Font.GothamBlack
 TitleLbl.TextSize = 15
 TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
 TitleLbl.TextColor3 = Theme.Text
-TitleLbl.Text = "VBL NEXUS  <font color=\"#00EB9B\">v3.3</font>"
+TitleLbl.Text = "VBL NEXUS  <font color=\"#00EB9B\">v3.4</font>"
 TitleLbl.RichText = true
 TitleLbl.Parent = Header
 
@@ -2294,6 +2327,24 @@ addToggle(TabESP, "Подсветка мяча (Neon Glow)", "Выделяет �
         State.BallGlow = v
         for _, part in pairs(Runtime.ActiveBalls) do applyBallVisuals(part) end
     end)
+addToggle(TabESP, "Зона мяча (3D сфера)", "Визуальная сфера радиуса вокруг мяча",
+    function() return State.BallSphere end,
+    function(v)
+        State.BallSphere = v
+        for _, part in pairs(Runtime.ActiveBalls) do applyBallVisuals(part) end
+    end)
+addSlider(TabESP, "Размер сферы мяча", 4, 22, 1,
+    function() return State.BallSphereSize end,
+    function(v)
+        State.BallSphereSize = v
+        for _, part in pairs(Runtime.ActiveBalls) do applyBallVisuals(part) end
+    end)
+addSlider(TabESP, "Прозрачность сферы", 0.5, 0.98, 0.02,
+    function() return State.BallSphereTrans end,
+    function(v)
+        State.BallSphereTrans = v
+        for _, part in pairs(Runtime.ActiveBalls) do applyBallVisuals(part) end
+    end)
 addToggle(TabESP, "Верхняя панель быстрых кнопок", "CORNER / TILT / SET / ПОЛЕ поверх экрана",
     function() return State.QuickBar end, function(v) State.QuickBar = v; QuickBar.Visible = v end)
 
@@ -2642,7 +2693,9 @@ trackConn(RunService.Heartbeat:Connect(function()
     local spikeActive = false
     if State.AutoCorner then
         local justJumped = isAirborne and not Runtime.WasAirborne
-        if not Runtime.LockedCorner or justJumped or (not isAirborne and (now - Runtime.LastHudUpdate) >= 0.25) then
+        local risingReaim = isAirborne and root.AssemblyLinearVelocity.Y > 8 and (now - (Runtime.LastReaimClock or 0)) >= 0.14
+        if not Runtime.LockedCorner or justJumped or risingReaim or (not isAirborne and (now - Runtime.LastHudUpdate) >= 0.25) then
+            if risingReaim then Runtime.LastReaimClock = now end
             local target, powerStyle, cornerName, cornerSide = computeCornerTarget(root.Position, justJumped)
             Runtime.LockedCorner = target
             Runtime.IsPowerStyle = powerStyle
@@ -2671,7 +2724,12 @@ trackConn(RunService.Heartbeat:Connect(function()
         end
 
         if spikeActive and target then
-            local origin = (ball and ballDist <= 22) and ball.Position or root.Position
+            -- Predict ball position +0.09s ahead so moving sets align right into the target corner!
+            local origin = root.Position
+            if ball and ballDist <= 22 then
+                local bv = ball.AssemblyLinearVelocity
+                origin = ball.Position + Vector3.new(bv.X, 0, bv.Z) * 0.09
+            end
             local flat = Vector3.new(target.X - origin.X, 0, target.Z - origin.Z)
             local distToTgt = flat.Magnitude
             if distToTgt > 0.5 then
