@@ -1,4 +1,4 @@
--- VBL NEXUS v3.5 | 1-Tap SET Calibrator • Saved Court Markings • Adjustable Ball Zone • 8-Spot Pro Corners
+-- VBL NEXUS v3.7 | 3D Neon Court Strips • Real Ball Hitbox • Bulletproof Auto Set • 0ms Jump-Lock Corners
 -- Zero-lag event-driven ball tracker, steady-camera corner tilt, reliable mobile HUD triggers.
 
 local Players = game:GetService("Players")
@@ -58,13 +58,14 @@ local State = {
     PixelMargin = 2.4,
     SmoothTurn = false,          -- OFF = instant crisp snap on jump-spike; ON = smooth fast turn
 
-    -- Auto Set (Grounded only, Mobile SET button / PC RMB)
+    -- Auto Set (Grounded only, Mobile SET button / Calibrated Tap / PC RMB / E / Q)
     AutoSet = false,
-    SetRange = 16,
+    SetRange = 11,
+    SetInputMode = "Авто (Кнопка)", -- Авто (Кнопка) | ПКМ (RMB) | Клавиша E | Клавиша Q
 
     -- Visuals & ESP
     AimGuide = true,
-    ShowCourtBox = false,
+    ShowCourtBox = true,
     LandingRing = true,
     PlayerESP = false,
     QuickBar = true,
@@ -74,6 +75,8 @@ local State = {
     BallSphereTrans = 0.86,
     SavedSetX = nil,
     SavedSetY = nil,
+    SavedSetRawX = nil,
+    SavedSetRawY = nil,
 
     -- Movement & Misc
     AutoJump = false,
@@ -168,9 +171,9 @@ local Runtime = {
 local SAVE_KEYS = {
     "AutoCorner", "AutoTilt", "TiltMode", "AutoShiftLock", "CornerMode",
     "DemonCutNearNet", "HitRange", "InBoundsMargin", "PixelMargin", "SmoothTurn",
-    "AutoSet", "SetRange", "AimGuide", "ShowCourtBox", "LandingRing",
+    "AutoSet", "SetRange", "SetInputMode", "AimGuide", "ShowCourtBox", "LandingRing",
     "PlayerESP", "QuickBar", "BallGlow", "BallSphere", "BallSphereSize", "BallSphereTrans",
-    "SavedSetX", "SavedSetY",
+    "SavedSetX", "SavedSetY", "SavedSetRawX", "SavedSetRawY",
     "AutoJump", "CustomSpeed", "WalkSpeed",
     "CustomJump", "JumpPower", "Headless", "KorbloxR", "KorbloxL", "Halo",
     "SelectedHat", "SelectedFaceId", "SelectedShirtId", "SelectedPantsId",
@@ -544,26 +547,28 @@ local function findHudButton(keywords, excludes)
 end
 
 local touchSeq = 700
+local showTapFeedbackDot
 local function tapScreenCoords(screenX, screenY)
+    if showTapFeedbackDot then pcall(showTapFeedbackDot, screenX, screenY) end
     if not VirtualInputManager then return false end
-    local okAny = false
+    -- On mobile touch devices, send ONLY clean Touch events (avoid conflicting simultaneous MouseButton1!)
     if UserInputService.TouchEnabled then
         touchSeq = (touchSeq % 900) + 700
         local tid = touchSeq
-        if pcall(function()
+        local okT = pcall(function()
             VirtualInputManager:SendTouchEvent(tid, 0, screenX, screenY)
-            task.delay(0.045, function()
+            task.delay(0.05, function()
                 pcall(function() VirtualInputManager:SendTouchEvent(tid, 2, screenX, screenY) end)
             end)
-        end) then okAny = true end
+        end)
+        if okT then return true end
     end
-    if pcall(function()
+    return pcall(function()
         VirtualInputManager:SendMouseButtonEvent(screenX, screenY, 0, true, game, 0)
-        task.delay(0.045, function()
+        task.delay(0.05, function()
             pcall(function() VirtualInputManager:SendMouseButtonEvent(screenX, screenY, 0, false, game, 0) end)
         end)
-    end) then okAny = true end
-    return okAny
+    end)
 end
 
 local function fireGuiSignalsOnly(btn)
@@ -718,39 +723,84 @@ local function isGroundedForSet(hum, root, now)
     return (now - Runtime.GroundSince) >= 0.02
 end
 
--- Real VBL ground SET: Calibrated tap / Mobile SET button on Touch; Right Mouse Button (RMB) on PC.
+local function sendKeyTap(keyCode)
+    if not VirtualInputManager then return false end
+    return pcall(function()
+        VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
+        task.delay(0.045, function()
+            pcall(function() VirtualInputManager:SendKeyEvent(false, keyCode, false, game) end)
+        end)
+    end)
+end
+
+-- Real VBL ground SET: Supports Auto Mobile Button / Calibrated Tap / PC RMB / Key E / Key Q.
 local function triggerSetOnce(hum, root)
     if not isGroundedForSet(hum, root, os.clock()) or UserInputService:GetFocusedTextBox() then
         return false
     end
-    -- 1. If user manually picked their SET button position ("Указать SET"), fire GUI objects at that point + tap!
+    local mode = State.SetInputMode or "Авто (Кнопка)"
+    if mode == "Клавиша E" then
+        Runtime.LastSetDiag = "Key E"
+        return sendKeyTap(Enum.KeyCode.E)
+    elseif mode == "Клавиша Q" then
+        Runtime.LastSetDiag = "Key Q"
+        return sendKeyTap(Enum.KeyCode.Q)
+    elseif mode == "ПКМ (RMB)" then
+        Runtime.LastSetDiag = "RMB"
+        if VirtualInputManager then
+            local cam = workspace.CurrentCamera
+            local vp = cam and cam.ViewportSize or Vector2.new(960, 540)
+            return pcall(function()
+                VirtualInputManager:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 1, true, game, 0)
+                task.delay(0.045, function()
+                    pcall(function() VirtualInputManager:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 1, false, game, 0) end)
+                end)
+            end)
+        end
+        return false
+    end
+
+    -- 1. If user manually calibrated their SET button ("Указать кнопку SET"), fire GUI signals + real touch!
     if State.SavedSetX and State.SavedSetY then
-        local inset = GuiService:GetGuiInset()
+        local rawX = State.SavedSetRawX or (State.SavedSetX - GuiService:GetGuiInset().X)
+        local rawY = State.SavedSetRawY or (State.SavedSetY - GuiService:GetGuiInset().Y)
         local okObjs, objs = pcall(function()
-            return PlayerGui:GetGuiObjectsAtPosition(State.SavedSetX - inset.X, State.SavedSetY - inset.Y)
+            return PlayerGui:GetGuiObjectsAtPosition(rawX, rawY)
         end)
+        local fired = false
+        Runtime.LastSetDiag = "Touch"
         if okObjs and type(objs) == "table" then
             for _, g in ipairs(objs) do
-                if g and not g:IsDescendantOf(ScreenGui) and fireGuiSignalsOnly(g) then
-                    return true
+                if g and not g:IsDescendantOf(ScreenGui) then
+                    Runtime.LastSetDiag = g.Name
+                    if fireGuiSignalsOnly(g) then fired = true; break end
                 end
             end
         end
-        return tapScreenCoords(State.SavedSetX, State.SavedSetY)
+        local tapped = tapScreenCoords(State.SavedSetX, State.SavedSetY)
+        return fired or tapped
     end
-    -- 2. Mobile automatic SET button discovery
+    -- 2. Mobile automatic SET button discovery (fires BOTH GUI signal and exact touch fallback)
     if UserInputService.TouchEnabled then
         local btn = findMobileSetBtn()
-        if btn then return fireButtonOnce(btn) end
+        if btn then
+            Runtime.LastSetDiag = btn.Name
+            local sigOk = fireGuiSignalsOnly(btn)
+            local inset = GuiService:GetGuiInset()
+            local c = btn.AbsolutePosition + btn.AbsoluteSize * 0.5 + inset
+            local tapOk = tapScreenCoords(c.X, c.Y)
+            return sigOk or tapOk
+        end
         return false
     end
     -- 3. PC Right Mouse Button (RMB)
+    Runtime.LastSetDiag = "RMB"
     if VirtualInputManager then
         local cam = workspace.CurrentCamera
         local vp = cam and cam.ViewportSize or Vector2.new(960, 540)
         return pcall(function()
             VirtualInputManager:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 1, true, game, 0)
-            task.delay(0.04, function()
+            task.delay(0.045, function()
                 pcall(function()
                     VirtualInputManager:SendMouseButtonEvent(vp.X * 0.5, vp.Y * 0.5, 1, false, game, 0)
                 end)
@@ -1460,19 +1510,43 @@ trackConn(LocalPlayer.CharacterAdded:Connect(function()
     refreshAvatarVisuals()
 end))
 
+local function collectBallHitboxParts(ballPart)
+    local parts = { ballPart }
+    local mdl = (ballPart.Parent and ballPart.Parent:IsA("Model")) and ballPart.Parent or nil
+    if mdl then
+        for _, d in ipairs(mdl:GetDescendants()) do
+            if d:IsA("BasePart") and d ~= ballPart and string.sub(d.Name, 1, 8) ~= "VBLNexus" then
+                local n = trimLower(d.Name)
+                if string.find(n, "hitbox", 1, true) or string.find(n, "collider", 1, true)
+                    or string.find(n, "cube", 1, true) or string.find(n, "ball", 1, true)
+                    or d == mdl.PrimaryPart then
+                    table.insert(parts, d)
+                end
+            end
+        end
+    end
+    return parts
+end
+
 applyBallVisuals = function(ballPart)
     if not ballPart or not ballPart.Parent then return end
     local old = ballPart:FindFirstChild("VBLNexusBallFX")
     if old then old:Destroy() end
     local oldSph = ballPart:FindFirstChild("VBLNexusBallSphere")
+    local oldCore = ballPart:FindFirstChild("VBLNexusBallCore")
+    Runtime.OrigBallSize = Runtime.OrigBallSize or {}
+    local hbParts = collectBallHitboxParts(ballPart)
+
     if State.BallSphere then
         local sz = math.clamp(State.BallSphereSize, 4, 45)
+        local vec = Vector3.new(sz, sz, sz)
+        local trans = math.clamp(State.BallSphereTrans, 0.45, 0.99)
         local sph = oldSph
         if not sph then
             sph = Instance.new("Part")
             sph.Name = "VBLNexusBallSphere"
             sph.Shape = Enum.PartType.Ball
-            sph.Color = Color3.fromRGB(0, 235, 165)
+            sph.Color = Color3.fromRGB(0, 240, 165)
             sph.Material = Enum.Material.ForceField
             sph.CastShadow = false; sph.CanCollide = false; sph.CanTouch = true; sph.CanQuery = true
             sph.Anchored = false; sph.Massless = true
@@ -1481,10 +1555,64 @@ applyBallVisuals = function(ballPart)
             sph.Parent = ballPart
             trackInst(sph)
         end
-        sph.Size = Vector3.new(sz, sz, sz)
-        sph.Transparency = math.clamp(State.BallSphereTrans, 0.45, 0.99)
-    elseif oldSph then
-        oldSph:Destroy()
+        sph.Size = vec
+        sph.Transparency = trans
+
+        -- Resize the real client ball / hitbox collider parts cleanly without turning the screen opaque!
+        for _, p in ipairs(hbParts) do
+            if not Runtime.OrigBallSize[p] then
+                Runtime.OrigBallSize[p] = { Size = p.Size, Trans = p.Transparency, Collide = p.CanCollide }
+            end
+            local orig = Runtime.OrigBallSize[p]
+            pcall(function()
+                p.Size = vec
+                p.CanCollide = false
+                p.CanTouch = true
+                p.CanQuery = true
+                p.Massless = true
+                -- If this part was the visible ball mesh itself, make it translucent and keep a normal-size core!
+                if orig.Trans < 0.8 then
+                    p.Transparency = math.max(trans, 0.88)
+                end
+            end)
+        end
+
+        -- Crisp normal-size center ball core so you ALWAYS see exact ball center inside the big hitbox!
+        local mainOrig = Runtime.OrigBallSize[ballPart]
+        if mainOrig and mainOrig.Trans < 0.8 then
+            local core = oldCore
+            if not core then
+                core = Instance.new("Part")
+                core.Name = "VBLNexusBallCore"
+                core.Shape = Enum.PartType.Ball
+                core.Size = mainOrig.Size
+                core.Color = Color3.fromRGB(255, 255, 255)
+                core.Material = Enum.Material.Neon
+                core.Transparency = 0.15
+                core.CastShadow = false; core.CanCollide = false; core.CanTouch = false; core.CanQuery = false
+                core.Anchored = false; core.Massless = true
+                core.CFrame = ballPart.CFrame
+                local w = Instance.new("WeldConstraint"); w.Part0 = ballPart; w.Part1 = core; w.Parent = core
+                core.Parent = ballPart
+                trackInst(core)
+            end
+        elseif oldCore then
+            oldCore:Destroy()
+        end
+    else
+        if oldSph then oldSph:Destroy() end
+        if oldCore then oldCore:Destroy() end
+        for _, p in ipairs(hbParts) do
+            local orig = Runtime.OrigBallSize[p]
+            if orig then
+                pcall(function()
+                    p.Size = orig.Size
+                    p.Transparency = orig.Trans
+                    p.CanCollide = orig.Collide
+                end)
+                Runtime.OrigBallSize[p] = nil
+            end
+        end
     end
     if State.BallGlow then
         local hl = Instance.new("Highlight")
@@ -1615,37 +1743,71 @@ end
 local AimArc = makeArcPool(3.5)
 local BallArc = makeArcPool(3.0)
 
--- 3D Court Visualizers: Green IN-BOUNDS box + Red OUT-OF-BOUNDS outer zone + Yellow Net line + 3 calibration pins!
-local CourtLines = {}
-for i = 1, 5 do
-    local ln = Instance.new("LineHandleAdornment")
-    ln.Adornee = workspace.Terrain
-    ln.Thickness = (i == 5) and 4.5 or 3.2
-    ln.Color3 = (i == 5) and Color3.fromRGB(255, 215, 65) or Color3.fromRGB(0, 240, 150)
-    ln.Transparency = 0.18
-    ln.AlwaysOnTop = true; ln.Visible = false; ln.Parent = AdornFolder
-    CourtLines[i] = ln
+-- Ultra-Visible 3D Neon Court Strips (Real glowing floor parts: Green IN-BOUNDS + Gold NET + Cyan 3m + Red OUT + 4 Corner Pads!)
+local CourtVisualFolder = trackInst(Instance.new("Folder"))
+CourtVisualFolder.Name = "VBLNexusCourt3D"
+CourtVisualFolder.Parent = workspace
+
+local function makeNeonStrip(name, col, width, height, trans)
+    local p = Instance.new("Part")
+    p.Name = name
+    p.Material = Enum.Material.Neon
+    p.Color = col
+    p.Transparency = trans or 0.12
+    p.Anchored = true; p.CanCollide = false; p.CanTouch = false; p.CanQuery = false; p.CastShadow = false
+    p.Size = Vector3.new(width, height or 0.12, 1)
+    p.Parent = CourtVisualFolder
+    return p
 end
 
-local OutLines = {}
+local CourtBeams = {
+    -- 1..4 = Green IN-BOUNDS borders, 5 = Gold NET line, 6..7 = Cyan attack/3m lines
+    makeNeonStrip("InTop",   Color3.fromRGB(0, 255, 155), 0.52, 0.14, 0.08),
+    makeNeonStrip("InRight", Color3.fromRGB(0, 255, 155), 0.52, 0.14, 0.08),
+    makeNeonStrip("InBot",   Color3.fromRGB(0, 255, 155), 0.52, 0.14, 0.08),
+    makeNeonStrip("InLeft",  Color3.fromRGB(0, 255, 155), 0.52, 0.14, 0.08),
+    makeNeonStrip("NetLine", Color3.fromRGB(255, 220, 55), 0.68, 0.18, 0.05),
+    makeNeonStrip("AtkA",    Color3.fromRGB(80, 225, 255), 0.24, 0.08, 0.45),
+    makeNeonStrip("AtkB",    Color3.fromRGB(80, 225, 255), 0.24, 0.08, 0.45),
+}
+local OutBeams = {}
 for i = 1, 4 do
-    local ln = Instance.new("LineHandleAdornment")
-    ln.Adornee = workspace.Terrain
-    ln.Thickness = 2.4
-    ln.Color3 = Color3.fromRGB(255, 70, 90)
-    ln.Transparency = 0.3
-    ln.AlwaysOnTop = true; ln.Visible = false; ln.Parent = AdornFolder
-    OutLines[i] = ln
+    OutBeams[i] = makeNeonStrip("Out" .. i, Color3.fromRGB(255, 55, 80), 0.36, 0.10, 0.28)
+end
+local CornerPads = {}
+for i = 1, 4 do
+    local pad = Instance.new("Part")
+    pad.Name = "CornerPad" .. i
+    pad.Shape = Enum.PartType.Cylinder
+    pad.Material = Enum.Material.Neon
+    pad.Color = Color3.fromRGB(0, 245, 175)
+    pad.Transparency = 0.55
+    pad.Size = Vector3.new(0.10, 3.2, 3.2)
+    pad.Anchored = true; pad.CanCollide = false; pad.CanTouch = false; pad.CanQuery = false; pad.CastShadow = false
+    pad.Parent = CourtVisualFolder
+    CornerPads[i] = pad
 end
 
 local MarkPins = {}
 for i = 1, 3 do
     local pin = Instance.new("CylinderHandleAdornment")
     pin.Adornee = workspace.Terrain
-    pin.Height = 0.25; pin.Radius = 1.4
-    pin.Color3 = (i == 3) and Color3.fromRGB(255, 75, 95) or Color3.fromRGB(255, 215, 65)
-    pin.Transparency = 0.15; pin.AlwaysOnTop = true; pin.Visible = false; pin.Parent = AdornFolder
+    pin.Height = 0.35; pin.Radius = 1.6
+    pin.Color3 = (i == 3) and Color3.fromRGB(255, 65, 90) or Color3.fromRGB(255, 220, 55)
+    pin.Transparency = 0.10; pin.AlwaysOnTop = true; pin.Visible = false; pin.Parent = AdornFolder
     MarkPins[i] = pin
+end
+
+local function placeBeam(part, a, b, show)
+    if not show then
+        if part.Transparency < 1 then part.Transparency = 1 end
+        return
+    end
+    local d = b - a
+    local len = d.Magnitude
+    if len < 0.1 then part.Transparency = 1; return end
+    part.Size = Vector3.new(part.Size.X, part.Size.Y, len)
+    part.CFrame = CFrame.lookAt((a + b) * 0.5, b)
 end
 
 local function getMyFloorPos()
@@ -1693,56 +1855,77 @@ local function apply3PointCourt()
     return true
 end
 
+local lastCourtVizKey = ""
 local function updateCourtBoxVisual(visible)
     local pins = { Runtime.MarkP1, Runtime.MarkP2, Runtime.MarkP3 }
     for i = 1, 3 do
         if pins[i] and (visible or os.clock() <= Runtime.CourtFlashUntil) then
             MarkPins[i].Visible = true
-            MarkPins[i].CFrame = CFrame.new(pins[i] + Vector3.new(0, 0.14, 0)) * CFrame.Angles(math.rad(90), 0, 0)
+            MarkPins[i].CFrame = CFrame.new(pins[i] + Vector3.new(0, 0.16, 0)) * CFrame.Angles(math.rad(90), 0, 0)
         elseif MarkPins[i].Visible then
             MarkPins[i].Visible = false
         end
     end
-    if not visible or not State.CourtLocked then
-        for i = 1, 5 do if CourtLines[i].Visible then CourtLines[i].Visible = false end end
-        for i = 1, 4 do if OutLines[i].Visible then OutLines[i].Visible = false end end
+    local show = visible and State.CourtLocked
+    local key = show and string.format("%.1f,%.1f,%.1f|%.2f,%.2f|%.0f,%.0f|%.1f",
+        State.FieldCenter.X, State.FloorY, State.FieldCenter.Z,
+        State.FieldNormal.X, State.FieldNormal.Z, State.FieldWidth, State.FieldLength, State.PixelMargin) or "OFF"
+    if key == lastCourtVizKey then return end
+    lastCourtVizKey = key
+
+    if not show then
+        for i = 1, #CourtBeams do CourtBeams[i].Transparency = 1 end
+        for i = 1, 4 do OutBeams[i].Transparency = 1; CornerPads[i].Transparency = 1 end
         return
     end
+
     local f = State.FieldNormal
     local r = Vector3.new(-f.Z, 0, f.X)
     local hw, hl = State.FieldWidth * 0.5, State.FieldLength * 0.5
-    local c = Vector3.new(State.FieldCenter.X, State.FloorY + 0.12, State.FieldCenter.Z)
+    local c = Vector3.new(State.FieldCenter.X, State.FloorY + 0.10, State.FieldCenter.Z)
     local p1 = c + f * hl - r * hw
     local p2 = c + f * hl + r * hw
     local p3 = c - f * hl + r * hw
     local p4 = c - f * hl - r * hw
     local n1 = c - r * hw
     local n2 = c + r * hw
-    local segs = { { p1, p2 }, { p2, p3 }, { p3, p4 }, { p4, p1 }, { n1, n2 } }
-    for i = 1, 5 do
-        local a, b = segs[i][1], segs[i][2]
-        local d = b - a
-        if d.Magnitude > 0.1 then
-            CourtLines[i].Visible = true
-            CourtLines[i].Length = d.Magnitude
-            CourtLines[i].CFrame = CFrame.lookAt(a, b)
-        end
+    local atkDist = hl * 0.34
+    local a1, a2 = c + f * atkDist - r * hw, c + f * atkDist + r * hw
+    local b1, b2 = c - f * atkDist - r * hw, c - f * atkDist + r * hw
+
+    local segs = {
+        { p1, p2, 0.08 }, { p2, p3, 0.08 }, { p3, p4, 0.08 }, { p4, p1, 0.08 },
+        { n1, n2, 0.04 }, { a1, a2, 0.45 }, { b1, b2, 0.45 },
+    }
+    for i = 1, #CourtBeams do
+        CourtBeams[i].Transparency = segs[i][3]
+        placeBeam(CourtBeams[i], segs[i][1], segs[i][2], true)
     end
-    -- Red outer Out-of-Bounds boundary (+5 studs outside the playable court)
-    local ohw, ohl = hw + 5, hl + 5
+
+    -- Red outer Out-of-Bounds perimeter (+4.5 studs outside the playable court)
+    local ohw, ohl = hw + 4.5, hl + 4.5
     local o1 = c + f * ohl - r * ohw
     local o2 = c + f * ohl + r * ohw
     local o3 = c - f * ohl + r * ohw
     local o4 = c - f * ohl - r * ohw
     local oSegs = { { o1, o2 }, { o2, o3 }, { o3, o4 }, { o4, o1 } }
     for i = 1, 4 do
-        local a, b = oSegs[i][1], oSegs[i][2]
-        local d = b - a
-        if d.Magnitude > 0.1 then
-            OutLines[i].Visible = true
-            OutLines[i].Length = d.Magnitude
-            OutLines[i].CFrame = CFrame.lookAt(a, b)
-        end
+        OutBeams[i].Transparency = 0.25
+        placeBeam(OutBeams[i], oSegs[i][1], oSegs[i][2], true)
+    end
+
+    -- 4 glowing corner pads right inside the 4 corners of the court!
+    local pxM = math.clamp(State.PixelMargin, 1.4, 5)
+    local pxE, pxD = math.max(4, hw - pxM), math.max(6, hl - pxM)
+    local padPos = {
+        c + f * pxD - r * pxE,
+        c + f * pxD + r * pxE,
+        c - f * pxD - r * pxE,
+        c - f * pxD + r * pxE,
+    }
+    for i = 1, 4 do
+        CornerPads[i].Transparency = 0.50
+        CornerPads[i].CFrame = CFrame.new(padPos[i]) * CFrame.Angles(0, 0, math.rad(90))
     end
 end
 
@@ -1777,7 +1960,8 @@ end
 local function predictLanding(ball, floorY)
     local p, v = ball.Position, ball.AssemblyLinearVelocity
     local g = workspace.Gravity
-    local r = math.max(0.5, ball.Size.Y * 0.5)
+    local orig = Runtime.OrigBallSize and Runtime.OrigBallSize[ball]
+    local r = orig and math.max(0.5, orig.Size.Y * 0.5) or math.max(0.5, math.min(ball.Size.Y * 0.5, 2.2))
     local h = p.Y - floorY - r
     if g <= 0 or h < -0.5 or (h < 0.1 and v.Y <= 0) then return nil end
     h = math.max(h, 0)
@@ -1932,7 +2116,7 @@ TitleLbl.Font = Enum.Font.GothamBlack
 TitleLbl.TextSize = 15
 TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
 TitleLbl.TextColor3 = Theme.Text
-TitleLbl.Text = "VBL NEXUS  <font color=\"#00EB9B\">v3.5</font>"
+TitleLbl.Text = "VBL NEXUS  <font color=\"#00EB9B\">v3.7</font>"
 TitleLbl.RichText = true
 TitleLbl.Parent = Header
 
@@ -2307,6 +2491,23 @@ addButtonRow(TabCombat, {
     { Text = "Д +", OnClick = function() State.FieldLength = math.min(160, State.FieldLength + 4); Runtime.ManualCourt = true; State.CourtLocked = true; Runtime.CourtFlashUntil = os.clock() + 5; saveConfigNow() end },
 })
 
+-- Visual green crosshair dot so you SEE the exact pixel where Auto Set taps!
+local TapDot = Instance.new("Frame")
+TapDot.Size = UDim2.fromOffset(26, 26)
+TapDot.AnchorPoint = Vector2.new(0.5, 0.5)
+TapDot.BackgroundColor3 = Theme.Accent
+TapDot.BackgroundTransparency = 0.25
+TapDot.Visible = false
+TapDot.ZIndex = 999
+TapDot.Parent = ScreenGui
+round(TapDot, 13); stroke(TapDot, Color3.new(1, 1, 1), 2, 0)
+
+showTapFeedbackDot = function(sx, sy)
+    TapDot.Position = UDim2.fromOffset(sx, sy)
+    TapDot.Visible = true
+    task.delay(0.35, function() if TapDot and TapDot.Parent then TapDot.Visible = false end end)
+end
+
 -- 1-Tap SET Button Picker Banner + Test SET Row
 local PickBanner = Instance.new("TextLabel")
 PickBanner.Size = UDim2.fromOffset(320, 40)
@@ -2335,21 +2536,28 @@ addButtonRow(TabCombat, {
                 if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
                     conn:Disconnect()
                     local inset = GuiService:GetGuiInset()
+                    State.SavedSetRawX = inp.Position.X
+                    State.SavedSetRawY = inp.Position.Y
                     State.SavedSetX = inp.Position.X + inset.X
                     State.SavedSetY = inp.Position.Y + inset.Y
+                    State.SetInputMode = "Авто (Кнопка)"
                     Runtime.CapturingSetTap = false
                     PickBanner.Visible = false
                     btn.Text = "Указать SET (✓)"
                     saveConfigNow()
-                    task.delay(0.15, function() setMenuVisible(true) end)
+                    showTapFeedbackDot(State.SavedSetX, State.SavedSetY)
+                    task.delay(0.25, function() setMenuVisible(true) end)
                 end
             end)
         end,
     },
     {
-        Text = "Сброс кнопки SET",
-        OnClick = function()
-            State.SavedSetX = nil; State.SavedSetY = nil; Runtime.CachedSetBtn = nil
+        Text = "Способ: " .. (State.SetInputMode or "Авто (Кнопка)"),
+        OnClick = function(btn)
+            local sModes = { "Авто (Кнопка)", "ПКМ (RMB)", "Клавиша E", "Клавиша Q" }
+            local idx = (table.find(sModes, State.SetInputMode) or 1) % #sModes + 1
+            State.SetInputMode = sModes[idx]
+            btn.Text = "Способ: " .. State.SetInputMode
             saveConfigNow()
         end,
     },
@@ -2370,7 +2578,7 @@ addButtonRow(TabCombat, {
                 end)
             end
             local ok = (hm and rt) and triggerSetOnce(hm, rt) or false
-            btn.Text = ok and (State.SavedSetX and "Тап SET ✓" or (foundBtn and ("SET:" .. string.sub(foundBtn.Name, 1, 6)) or "SET ✓")) or "SET ✕"
+            btn.Text = ok and ("SET:" .. string.sub(Runtime.LastSetDiag or "OK", 1, 8)) or "SET ✕"
             task.delay(1.5, function() if btn and btn.Parent then btn.Text = "Тест SET" end end)
         end,
     },
@@ -2410,7 +2618,7 @@ addSlider(TabCombat, "Дистанция удара (HitRange)", 10, 28, 1,
     function() return State.HitRange end, function(v) State.HitRange = v end)
 addSlider(TabCombat, "Отступ Pixel Corner (стады)", 1.5, 5.0, 0.1,
     function() return State.PixelMargin end, function(v) State.PixelMargin = v end)
-addSlider(TabCombat, "Дальность Auto Set", 8, 24, 1,
+addSlider(TabCombat, "Дальность Auto Set (оптим. 9–12)", 5, 22, 1,
     function() return State.SetRange end, function(v) State.SetRange = v end)
 
 -- Tab 2: ESP & Guides
@@ -2802,31 +3010,37 @@ trackConn(RunService.Heartbeat:Connect(function()
         end
     end
 
-    -- Auto Set (strictly grounded, triggers right when ball drops into head/hand set height!)
+    -- Keep expanded ball hitbox synced if the game resets ball size mid-rally
+    if ball and State.BallSphere then
+        local targetSz = math.clamp(State.BallSphereSize, 4, 45)
+        if math.abs(ball.Size.X - targetSz) > 0.5 or not ball:FindFirstChild("VBLNexusBallSphere") then
+            applyBallVisuals(ball)
+        end
+    end
+
+    -- Auto Set (strictly grounded, optimal standing contact window!)
     local grounded = isGroundedForSet(hum, root, now)
     if State.AutoSet and grounded and not isAirborne and ball then
         local rel = ball.Position - root.Position
         local horiz = Vector3.new(rel.X, 0, rel.Z).Magnitude
         local vel = ball.AssemblyLinearVelocity - root.AssemblyLinearVelocity
-        local leadT = math.clamp(-rel:Dot(vel) / math.max(vel:Dot(vel), 0.01), 0, 0.12)
+        local leadT = math.clamp(-rel:Dot(vel) / math.max(vel:Dot(vel), 0.01), 0, 0.09)
         local predRel = rel + vel * leadT
         local predHoriz = Vector3.new(predRel.X, 0, predRel.Z).Magnitude
         local inRange = (horiz <= State.SetRange) or (predHoriz <= State.SetRange)
-        local goodHeight = (rel.Y >= -2.5 and rel.Y <= 11.0) or (predRel.Y >= -2.0 and predRel.Y <= 10.5)
-        local fallingOrClose = (ball.AssemblyLinearVelocity.Y <= 6) or (horiz <= 7.5)
+        local goodHeight = (rel.Y >= -3.0 and rel.Y <= 10.0) or (predRel.Y >= -2.5 and predRel.Y <= 9.8)
+        local fallingOrClose = (ball.AssemblyLinearVelocity.Y <= 5) or (horiz <= 7.0)
         if inRange and goodHeight and fallingOrClose and not Runtime.HasSetFlight and (now - Runtime.LastSetClock) > 0.35 then
             Runtime.LastSetClock = now
             Runtime.HasSetFlight = triggerSetOnce(hum, root)
         end
     end
 
-    -- Auto Corner + Auto Tilt (Steady Camera by default, Multi-Side based on placed court)
+    -- Auto Corner + Auto Tilt (Steady Camera by default, 0ms jump-lock, zero mid-air jitter!)
     local spikeActive = false
     if State.AutoCorner then
         local justJumped = isAirborne and not Runtime.WasAirborne
-        local risingReaim = isAirborne and root.AssemblyLinearVelocity.Y > 8 and (now - (Runtime.LastReaimClock or 0)) >= 0.14
-        if not Runtime.LockedCorner or justJumped or risingReaim or (not isAirborne and (now - Runtime.LastHudUpdate) >= 0.25) then
-            if risingReaim then Runtime.LastReaimClock = now end
+        if not Runtime.LockedCorner or justJumped or (not isAirborne and (now - Runtime.LastHudUpdate) >= 0.25) then
             local target, powerStyle, cornerName, cornerSide = computeCornerTarget(root.Position, justJumped)
             Runtime.LockedCorner = target
             Runtime.IsPowerStyle = powerStyle
